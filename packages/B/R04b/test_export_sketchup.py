@@ -17,7 +17,7 @@ RUBY = shutil.which("ruby")
 pytestmark = pytest.mark.skipif(RUBY is None, reason="本机没有 ruby")
 
 
-def export(tmp_path, scale=0, existing=0):
+def export(tmp_path, scale=0, existing=0, size=(1599, 901), path=""):
     images, out = tmp_path / "images", tmp_path / "out"
     images.mkdir()
     out.mkdir()
@@ -26,7 +26,8 @@ def export(tmp_path, scale=0, existing=0):
     for view, k in (("SU-P", wider), ("SU-O", 1)):
         points = [((x - 799.5) * k + 799.5, (y - 450.5) * k + 450.5) for x, y in (a["source"] for a in fx.anchors(view))]
         (images / f"{view}.png").write_bytes(fx.png(fx.drawing((1599, 901), points)))
-    done = subprocess.run([RUBY, str(Path(__file__).with_name("fake_sketchup.rb")), str(out), str(images), str(scale), str(existing)],
+    done = subprocess.run([RUBY, str(Path(__file__).with_name("fake_sketchup.rb")), str(out), str(images), str(scale), str(existing),
+                           *map(str, size), path],
                           capture_output=True)
     return done, out
 
@@ -54,3 +55,17 @@ def test_export_then_intake(tmp_path, scale):
 def test_refuses_existing_model(tmp_path):
     done, out = export(tmp_path, existing=1)
     assert done.returncode != 0 and not list(out.iterdir())
+
+
+@pytest.mark.parametrize("options", [{"path": "D:/work/old.skp"}, {"size": (901, 1599)}, {"size": (0, 0)}])
+def test_refuses_saved_file_and_unusable_view_before_building(tmp_path, options):
+    done, out = export(tmp_path, **options)
+    assert done.returncode != 0 and not list(out.iterdir())
+
+
+@pytest.mark.parametrize("scale", [0, 1.5])
+def test_point_outside_the_image_stops_the_export(tmp_path, scale):
+    # 接近正方形时，透视图的 A2 落在左边界外
+    done, out = export(tmp_path, scale, size=(1010, 1000))
+    assert done.returncode != 0 and "图外" in done.stderr.decode("utf-8")
+    assert [p.name for p in out.iterdir()] == ["house.skp"]
