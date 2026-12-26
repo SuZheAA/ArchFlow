@@ -7,7 +7,7 @@ from unicodedata import category, normalize
 from packages.A.R02b.compiler import digest
 from packages.A.R04c.workflow import MIGRATIONS as WORKFLOW
 from packages.A.R16b.projects import ProjectError
-from packages.A.R16c.archive import read_scope
+from packages.A.R16c.archive import check_rights, read_scope
 from packages.A.R16e.jobs import Jobs
 
 MIGRATIONS = [*WORKFLOW, Path(__file__).resolve().parent / "migrations"]
@@ -27,7 +27,13 @@ class History:
         self.flow = flow
         self.ws = flow.archive.ws
 
-    def _candidate(self, pid, key, rid):
+    def _candidate(self, pid, key, rid, rights=None):
+        try:
+            return self._checked_candidate(pid, key, rid, rights)
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
+            raise ProjectError("STATE_INCONSISTENT") from exc
+
+    def _checked_candidate(self, pid, key, rid, rights):
         # 历史不重新编译提示，不调用 submit、retry 或 execute。
         if not isinstance(rid, str) or not re.fullmatch(r"run_[0-9a-f]{24}", rid):
             raise ProjectError("REF_MISSING")
@@ -61,13 +67,15 @@ class History:
                 or output != item["output"] or output["role"] != "output"
                 or output["origin"]["run_id"] != rid or output["origin"]["attempt_no"] != number):
             raise ProjectError("SOURCE_MISMATCH")
+        if rights is not None:
+            rights.extend(row["rights"] for row in (original, normal, output))
         return dict(configuration=key, run_id=rid, attempt_no=number, result_id=result["result_id"],
                     asset_id=output["asset_id"], sha256=output["sha256"], simulated=True,
                     source_view_id=view["source_view_id"], original_id=view["asset_id"],
                     settings=req["settings"], brief=req["brief"], model=config["capability"]["model"])
 
     def _trace(self, db, pid, version):
-        result, seen = [], set()
+        result, seen, rights = [], set(), []
         while True:
             if not isinstance(version, str) or not re.fullmatch("[0-9a-f]{64}", version):
                 raise ProjectError("REF_MISSING")
@@ -84,7 +92,7 @@ class History:
                 if digest(data) != version or data["project_id"] != pid:
                     raise ProjectError("DIGEST_MISMATCH")
                 node = data["candidate"]
-                if self._candidate(pid, node["configuration"], node["run_id"]) != node:
+                if self._candidate(pid, node["configuration"], node["run_id"], rights) != node:
                     raise ProjectError("SOURCE_MISMATCH")
                 result.append(dict(data, version_id=version))
                 version = data["parent"]
@@ -92,12 +100,21 @@ class History:
                 raise ProjectError("DIGEST_MISMATCH") from exc
             if version is None:
                 break
+        for permission in rights:
+            check_rights(permission)
         return list(reversed(result))
 
     def trace(self, pid, version):
         read_scope(self.ws, pid, "tasks")
         with self.ws.store.engine.connect() as db:
-            return self._trace(db, pid, version)
+            # 多连接读取期间可能有撤权提交。用同一连接检测变动，重读一次，
+            # 持续有并发写入时拒绝返回混合快照，不占用长写锁。
+            for _ in range(2):
+                prior = db.exec_driver_sql("PRAGMA data_version").scalar_one()
+                result = self._trace(db, pid, version)
+                if db.exec_driver_sql("PRAGMA data_version").scalar_one() == prior:
+                    return result
+            raise ProjectError("VERSION_STALE")
 
     def save(self, pid, key, rid, *, parent=None, reason, comment, decision):
         if decision not in ("keep", "reject", "revise"):
