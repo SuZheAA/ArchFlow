@@ -101,9 +101,13 @@ def main():
             or args.port is not None and not 1024 <= args.port <= 65535):
         cli.error("请核对项目库和端口")
     try:
-        projects = Projects(args.root)
-        if (args.root / "archflow.db").stat().st_size == 0:
-            cli.error("无法访问项目库，数据库为空")
+        projects = Projects(args.root, read_only=True)
+        with projects.engine.connect() as db:
+            has_versions = db.exec_driver_sql(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='iterations'"
+            ).first()
+        if not has_versions:
+            cli.error("无法访问项目库，缺少版本表。请核实库版本，从完整备份恢复后再试")
         flow = Workflow(projects.for_owner("local"))
         panels = [Version(flow, args.project, v) for v in args.versions]
         rows = []
@@ -114,6 +118,10 @@ def main():
                              model=bundle["capability"]["model"], simulated=True,
                              images={k: row["sha256"] for k, (row, _) in bundle["images"].items()}))
     except ProjectError as exc:
+        if str(exc) == "DATABASE_RECOVERY_REQUIRED":
+            cli.error("无法访问项目库，数据库缺失或为空。请从完整备份恢复")
+        if str(exc) == "WAL_REQUIRED":
+            cli.error("无法访问项目库，日志模式不符。请核对项目目录和完整备份")
         cli.error(str(exc))
     except (SQLAlchemyError, sqlite3.DatabaseError, OSError):
         cli.error("无法访问项目库，请检查占用情况和数据库完整性")

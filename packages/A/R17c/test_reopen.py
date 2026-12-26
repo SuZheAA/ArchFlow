@@ -96,10 +96,12 @@ def test_modified_snapshot_and_late_revocation(tmp_path, monkeypatch):
         version.restore()
 
 
-def test_read_only_http(tmp_path):
+@pytest.mark.parametrize("read_only", [False, True])
+def test_read_only_http(tmp_path, read_only):
     h, pid, first, last = prepared(tmp_path)
-    panel = Version(h.flow, pid, last)
-    app = application([panel, Version(h.flow, pid, first)], 8717, "local-test")
+    flow = w.Workflow(Projects(tmp_path, read_only=True).for_owner("local")) if read_only else h.flow
+    panel = Version(flow, pid, last)
+    app = application([panel, Version(flow, pid, first)], 8717, "local-test")
     origin = "http://127.0.0.1:8717"
 
     async def check():
