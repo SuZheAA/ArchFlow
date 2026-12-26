@@ -12,6 +12,9 @@ function lock(on) {
 function reset() {
   confirm.checked=false;
   open.hidden=true;
+  el('recovery').open=false;
+  el('recovery').hidden=true;
+  el('ids').textContent='';
   open.removeAttribute('href');
   note.textContent='';
 }
@@ -79,6 +82,11 @@ el('edit').onsubmit=async event=>{
     if(!row.simulated) throw Error('mode');
     note.textContent=(row.created?'新建任务':'已有任务')+' · '+
       ({failed:'失败',running:'运行中',succeeded:'已完成'})[row.status]+' · '+row.run;
+    if(row.status==='running') {
+      el('ids').textContent='项目 '+row.project+' · 配置 '+row.configuration+
+        ' · 任务 '+row.run+' · 尝试 '+row.attempt;
+      el('recovery').hidden=false;
+    }
     open.href='/?slot='+row.slot+'#'+token;
     open.hidden=false;
   } catch {

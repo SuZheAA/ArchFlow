@@ -41,6 +41,8 @@ try {
       await $('#open').waitFor();
       const result=await $('#note').textContent();
       assert(result.includes('已完成'));
+      assert(await $('#recovery').isHidden());
+      assert.equal(await $('#ids').textContent(),'');
       if(width===390) assert(result.includes('已有任务'));
       assert(await $('#submit').isDisabled());
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -55,6 +57,18 @@ try {
     }
     await start();
     await $('#image').waitFor();
+    if(process.env.STUDIO_RUNNING) {
+      const [pid,key,run]=process.env.STUDIO_RUNNING.split(' ');
+      await $('#confirm').check();
+      await $('#submit').click();
+      await $('#recovery summary').click();
+      assert.equal(await $('#ids').textContent(),'项目 '+pid+' · 配置 '+key+' · 任务 '+run+' · 尝试 1');
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await $('#seed').fill('123');
+      assert(await $('#recovery').isHidden());
+      assert.equal(await $('#ids').textContent(),'');
+      console.log('PASS',host,width,'running attempt, reset');
+    }
     await page.route(origin+'/api/studio/image**',r=>r.fulfill({status:409}));
     await $('#reload').click();
     await page.waitForFunction(()=>document.getElementById('note').textContent.startsWith('无法核对'));

@@ -14,7 +14,7 @@ from packages.A.R04c.test_workflow import project, ready
 from .studio import studio
 
 
-def check(flow, pid, keys, name):
+def check(flow, pid, keys, name, running=None):
     token = secrets.token_urlsafe(32)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -31,7 +31,8 @@ def check(flow, pid, keys, name):
             if not server.started:
                 raise RuntimeError("启动超时")
             subprocess.run(["node", str(Path(__file__).with_name("studio_check.mjs")), str(port), name],
-                           env=dict(os.environ, PREVIEW_TOKEN=token), check=True, timeout=150)
+                           env=dict(os.environ, PREVIEW_TOKEN=token, STUDIO_RUNNING=running or ""),
+                           check=True, timeout=150)
         finally:
             server.should_exit = True
             worker.join(8)
@@ -43,6 +44,8 @@ if __name__ == "__main__":
             flow, pid = project(Path(folder))
             try:
                 keys = [ready(flow, pid, prefix + suffix)[2] for suffix in ("-P", "-O")]
-                check(flow, pid, keys, name)
+                item, created = flow.submit(pid, keys[0], "studio-" + keys[0])
+                assert created
+                check(flow, pid, keys, name, f"{pid} {keys[0]} {item['run']['run_id']}")
             finally:
                 flow.archive.ws.store.engine.dispose()
