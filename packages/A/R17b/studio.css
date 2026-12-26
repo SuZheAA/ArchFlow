@@ -12,6 +12,12 @@ input[type=checkbox]{accent-color:#126755}
 #submit:disabled{background:#556665}
 a{color:#0a6055;font-weight:600}
 summary{cursor:pointer}
+#revision{margin-top:20px}
+#fields{margin:0;min-width:0;border:0;padding:0}
+#candidate{font-weight:600;color:#0a6055;overflow-wrap:anywhere}
+.choices{display:flex;gap:0 20px;flex-wrap:wrap}
+#revision input[type=text]{display:block;width:100%;font:inherit;margin-top:4px;padding:8px;border:1px solid #a4b9b6;border-radius:6px}
+#save{background:#126755;color:white}
 @media(max-width:800px){
  .layout{grid-template-columns:minmax(0,1fr)}
  figure div{height:34vh}
