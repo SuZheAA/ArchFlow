@@ -1,7 +1,7 @@
 # SketchUp 替身，仅供 test_export_sketchup.py 使用。按官方文档的签名手写，不能代替真实宿主。
-# 参数：导出文件夹 图片文件夹 逻辑像素倍率（0 表示 2025 以前的版本） 已有物件数
+# 参数：导出文件夹 图片文件夹 逻辑像素倍率（0 表示 2025 以前的版本） 已有物件数 视口宽 视口高 模型路径（可省略）
 OUT, IMAGES, SCALE, EXISTING = ARGV[0], ARGV[1], ARGV[2].to_f, ARGV[3].to_i
-W, H = 1599, 901
+W, H = ARGV[4].to_i, ARGV[5].to_i
 Vec = Struct.new(:x, :y, :z)
 
 module Sketchup
@@ -71,6 +71,7 @@ module Sketchup
 
   class Model
     def entities; @entities ||= Entities.new; end
+    def path; ARGV[6].to_s; end
     def active_view; @view ||= View.new; end
     def start_operation(*) = true
     def commit_operation = true

@@ -59,6 +59,12 @@ module ArchFlowExport
     model = Sketchup.active_model
     raise '请选择一个已存在的空文件夹' unless File.directory?(folder) && (Dir.entries(folder) - %w[. ..]).empty?
     raise '请在空白模型中运行。模板自带的人物也要先删除' unless model.entities.length.zero?
+    # 清空了物件的旧文件也算有主，建模后一旦误存就会覆盖它
+    raise '当前模型是已有文件，请新建模型后再运行' unless model.path.to_s.empty?
+
+    view = model.active_view
+    size = pixels(view)
+    raise '视口还没准备好，或不是横向' unless size[1].positive? && size[0] > size[1]
 
     build(model)
     path = File.join(folder, 'house.skp')
@@ -66,7 +72,6 @@ module ArchFlowExport
 
     model_sha256 = Digest::SHA256.file(path).hexdigest
     batch = Time.now.utc.strftime('SU-%Y%m%dT%H%M%SZ')
-    view = model.active_view
     registrations = { 'files' => { 'house.skp' => model_sha256 } }
     VIEWS.each do |name, perspective, view_type|
       camera = Sketchup::Camera.new(EYE, AIM, [0, 0, 1], perspective)
@@ -74,13 +79,16 @@ module ArchFlowExport
       view.camera = camera
       view.refresh
       size = pixels(view)
+      k = size[0] / view.vpwidth.to_f
+      shown = POINTS.values.map { |p| view.screen_coords(p) }.map { |p| p && [p.x.to_f * k, p.y.to_f * k] }
+      inside = shown.all? { |p| p && p[0].between?(0, size[0]) && p[1].between?(0, size[1]) }
+      raise "#{name} 有定位点落在图外，请把视口调宽" unless inside
+
       image = File.join(folder, "#{name}.png")
       # 与视口同尺寸，避免遮幅或视野改变
       ok = view.write_image(filename: image, width: size[0], height: size[1], antialias: true, transparent: false)
       raise '截图失败' unless ok
 
-      k = size[0] / view.vpwidth.to_f
-      shown = POINTS.values.map { |p| view.screen_coords(p) }.map { |p| p && [p.x.to_f * k, p.y.to_f * k] }
       write(folder, "#{name}.view.json",
             'format' => 'archflow-view-export/1', 'host' => 'sketchup',
             'description' => describe(view, size, name, perspective, view_type, batch, model_sha256),

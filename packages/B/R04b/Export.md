@@ -6,7 +6,7 @@
 
 ## 步骤
 
-1. 需要 SketchUp 2017 以上。新建空白模型，删除模板自带的人物，视口保持横向。模型里有任何物件时脚本会拒绝运行。
+1. 需要 SketchUp 2017 以上。新建空白模型，删除模板自带的人物，视口保持横向，宽高比建议 1.2 以上。模型里有任何物件、当前模型是已有文件或视口不是横向时，脚本会拒绝运行。
 2. 建一个空文件夹。
 3. 在 Ruby 控制台运行，成功时输出 `OK` 和批次号：
 
@@ -25,6 +25,8 @@ python -B -m packages.B.R04a.intake <导出文件夹> <台账中的 registration
 
 默认核对整包，须两张图齐全且同批同模型。加 `--view PERSP` 只核单图，不代表整包齐全。
 
+有定位点落在图外时脚本会报错停止，此时调宽视口，换一个新建模型和空文件夹重来。
+
 脚本不联网，会在当前模型中建模并改动相机，只在所选文件夹写入文件。用完直接关闭模型，不保存。
 
 ## 依据与待核
@@ -32,7 +34,7 @@ python -B -m packages.B.R04a.intake <导出文件夹> <台账中的 registration
 |用到的接口|官方文档|待宿主核实|
 |---|---|---|
 |`write_image`、`screen_coords`、`device_width`|[View](https://ruby.sketchup.com/Sketchup/View.html)，2025.0 起 `vpwidth` 和 `screen_coords` 改用逻辑像素|高分屏下两者换算后是否与导出图一致|
-|相机字段|[Camera](https://ruby.sketchup.com/Sketchup/Camera.html)|`fov_is_height?` 在宽视口下的实际取值|
+|相机字段|[Camera](https://ruby.sketchup.com/Sketchup/Camera.html)|`fov_is_height?` 的实际取值。官方测试 [TestUp](https://github.com/SketchUp/testup-2/blob/main/tests/SketchUp%20Ruby%20API/TC_Sketchup_Camera.rb) 写明 `aspect_ratio` 为 0 时应为 true，脚本的相机即为 0|
 |`save_copy`|[Model](https://ruby.sketchup.com/Sketchup/Model.html)|—|
 
 2025 以前的版本在高分屏上，`vpwidth` 是物理像素，脚本据此直接使用。
