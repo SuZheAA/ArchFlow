@@ -1,0 +1,112 @@
+import asyncio
+from copy import deepcopy
+
+import httpx
+import pytest
+
+from packages.A.R04c import workflow as w
+from packages.A.R08a.test_iterations import start, run, save
+from packages.A.R16b.projects import Projects, ProjectError
+from packages.A.R17b.preview import application
+from packages.A.R17c.reopen import Version
+
+
+def prepared(root):
+    history, pid = start(root)
+    base = run(history, pid)
+    first = save(history, pid, base)
+    child = run(history, pid, 17, base[2])
+    last = save(history, pid, child, first)
+    return history, pid, first, last
+
+
+def test_reopen_after_restart_including_archive(tmp_path, monkeypatch):
+    history, pid, first, last = prepared(tmp_path)
+    expected = Version(history.flow, pid, last).restore()
+    for name in ("submit", "retry", "execute", "configure"):
+        monkeypatch.setattr(w.Workflow, name, lambda *a, **k: pytest.fail("不能重新生成"))
+    monkeypatch.setattr(w, "simulate", lambda *a: pytest.fail("不能调用推理"))
+    ws = Projects(tmp_path).for_owner("local")
+    flow = w.Workflow(ws)
+    version = Version(flow, pid, last)
+    assert version.restore() == expected
+    assert expected["request"]["settings"][0]["value"] == 17
+    assert expected["template"]["prompt"] == expected["request"]["prompt"]
+    assert expected["images"]["original"] == Version(flow, pid, first).restore()["images"]["original"]
+    assert expected["images"]["output"] != Version(flow, pid, first).restore()["images"]["output"]
+    assert version.read(1, "output") == expected["images"]["output"]
+    other = ws.create("其他")["project_id"]
+    with pytest.raises(ProjectError):
+        Version(flow, other, last).restore()
+    with pytest.raises(ProjectError):
+        Version(flow, pid, "no").restore()
+    ws.update(pid, expected=ws.open(pid)["updated_at"], archive=True)
+    assert version.restore() == expected and version.read()["archived"]
+    assert not version.read()["retryable"]
+    with pytest.raises(ProjectError):
+        version.retry(1)
+
+
+@pytest.mark.parametrize("part", ["original", "normalized", "output", "parent", "config", "template"])
+def test_incomplete_never_returns_partial_images(tmp_path, part):
+    h, pid, first, last = prepared(tmp_path)
+    version = Version(h.flow, pid, last)
+    data = version.restore()
+    if part == "template":
+        with h.ws.store.engine.begin() as db:
+            db.exec_driver_sql("DELETE FROM templates WHERE project_id=?", (pid,))
+    elif part == "config":
+        (h.ws.scope(pid, "tasks") / (data["chain"][0]["candidate"]["configuration"]+".json")).unlink()
+    else:
+        aid = (data["chain"][0]["candidate"]["asset_id"] if part == "parent"
+               else data["images"][part][0]["asset_id"])
+        (h.ws.scope(pid, "files") / aid).write_bytes(b"broken")
+    with pytest.raises(ProjectError):
+        version.restore()
+    with pytest.raises(ProjectError):
+        version.read(1, "original")
+
+
+def test_modified_snapshot_and_late_revocation(tmp_path, monkeypatch):
+    h, pid, _, last = prepared(tmp_path)
+    version = Version(h.flow, pid, last)
+    load = h.flow.templates.load
+
+    def wrong(*args):
+        snap = deepcopy(load(*args))
+        snap["prompt"]["positive"] += "changed"
+        return snap
+
+    with monkeypatch.context() as patch:
+        patch.setattr(h.flow.templates, "load", wrong)
+        with pytest.raises(ProjectError, match="SOURCE_MISMATCH"):
+            version.restore()
+    restore = version._restore
+
+    def revoke():
+        data = restore()
+        h.flow.archive.revoke(pid, data["images"]["original"][0]["asset_id"])
+        return data
+
+    monkeypatch.setattr(version, "_restore", revoke)
+    with pytest.raises(ProjectError, match="VERSION_STALE"):
+        version.restore()
+    with pytest.raises(ProjectError, match="AUTH_DENIED"):
+        version.restore()
+
+
+def test_read_only_http(tmp_path):
+    h, pid, _, last = prepared(tmp_path)
+    panel = Version(h.flow, pid, last)
+    app = application([panel], 8717, "local-test")
+    origin = "http://127.0.0.1:8717"
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as client:
+            assert (await client.get("/api/0")).status_code == 403
+            client.headers.update({"X-Preview": "local-test", "Origin": origin})
+            assert (await client.get("/api/0")).json()["version"] == last
+            assert (await client.post("/api/0/1/retry")).status_code == 409
+            result = await client.get("/api/0/1/output")
+            assert result.status_code == 200 and result.content == panel.restore()["images"]["output"][1]
+    asyncio.run(check())
