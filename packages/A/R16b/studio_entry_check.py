@@ -1,4 +1,5 @@
 """单独运行。仅测试 Windows 本机自造目录与浏览器，不接收已有库。"""
+import json
 import os
 from pathlib import Path
 import re
@@ -9,18 +10,21 @@ import tempfile
 import time
 
 from packages.A.R04c.demo import demo
-from packages.A.R08a.history import MIGRATIONS
+from packages.A.R04c.workflow import Workflow
+from packages.A.R08a.history import History, MIGRATIONS
 from .lifecycle import available
 from .projects import Projects
 
 
-def check(root, source, records, host):
+def check(root, source, records, host, parent=None):
     if available():
         raise RuntimeError("端口已占用")
     args = [sys.executable, "-B", "-m", "packages.A.R16b.demo", "--workbench",
             str(root / "projects"), "--allow-simulated-write", "--allow-version-save"]
     for name in records:
         args += ["--studio-record", str(source / name)]
+    if parent:
+        args += ["--resume-parent", records[0], parent]
     with tempfile.TemporaryFile() as log:
         proc = subprocess.Popen(args, stdout=log, stderr=log, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
         try:
@@ -35,7 +39,8 @@ def check(root, source, records, host):
             if not match:
                 raise RuntimeError("缺本次入口")
             js = Path(__file__).with_name("studio_entry_check.mjs")
-            env = dict(os.environ, ARCHFLOW_CI=str(Path(sys.prefix).parent / "engineering/ci"))
+            env = dict(os.environ, STUDIO_PARENT=parent or "",
+                       ARCHFLOW_CI=str(Path(sys.prefix).parent / "engineering/ci"))
             result = subprocess.run(["node", str(js), host], input=match[1], env=env, timeout=140,
                                     stderr=subprocess.PIPE)
             if result.returncode:
@@ -60,4 +65,14 @@ if __name__ == "__main__":
         store = Projects(source / "isolated")
         store.migrate(extensions=MIGRATIONS)
         store.engine.dispose()
-        check(root, source, ["RH-P.json", "RH-O.json"], "Rhino")
+        records = ["RH-P.json", "RH-O.json"]
+        check(root, source, records, "Rhino")
+        pid = json.loads((source / records[0]).read_bytes())["record"]["run"]["project_id"]
+        store = Projects(source / "isolated", read_only=True)
+        try:
+            history = History(Workflow(store.for_owner("local")))
+            parent = history.tree(pid)[0]["version_id"]
+            check(root, source, records, "Rhino", parent)
+            assert [n["parent"] for n in history.tree(pid)[4:]] == [parent, None, parent, None]
+        finally:
+            store.engine.dispose()

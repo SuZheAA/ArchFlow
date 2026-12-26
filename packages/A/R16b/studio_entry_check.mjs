@@ -57,9 +57,11 @@ try {
     await open.waitFor({state:"detached"});
     await p.goto(origin+"/projects/#"+token);
     await open.waitFor();
-    await p.getByLabel("新项目名称").fill("住宅 "+width);
+    const parent=process.env.STUDIO_PARENT;
+    const project=(parent?"继续 ":"住宅 ")+width;
+    await p.getByLabel("新项目名称").fill(project);
     await p.getByRole("button",{name:/新建项目/}).click();
-    await p.locator("article h2").getByText("住宅 "+width).waitFor();
+    await p.locator("article h2").getByText(project).waitFor();
     assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     const [page]=await Promise.all([context.waitForEvent("page"),open.click()]);
     assert(await page.evaluate(()=>window.opener===null));
@@ -70,10 +72,16 @@ try {
       const label=host+" · "+(i?"平行":"透视");
       await page.waitForFunction(l=>document.getElementById("host").textContent===l,label);
       assert(await $("#submit").isDisabled());
-      await $("#seed").fill(String(width+i));
+      await $("#seed").fill(String(width+i+(parent?10:0)));
       await $("#confirm").check();
       await $("#submit").click();
       await $("#revision").waitFor();
+      assert.equal(await $("#parent option").count(),parent && !i ? 2 : 1);
+      assert.equal(await $("#parent").inputValue(),"");
+      if(parent && !i){
+        await $("#parent").selectOption(parent);
+        assert.equal(await $("#parentId").textContent(),"父版号 "+parent);
+      }
       await $("#decision").selectOption("keep");
       await $("#reason").fill("演示记录");
       await $("#comment").fill("离线流程复测");
@@ -87,9 +95,9 @@ try {
       assert.equal(await view.locator("#version").textContent(),(await $("#receipt").textContent()).slice(-64));
       await view.close();
     }
-    assert.equal(await p.locator("article h2").textContent(),"住宅 "+width);
+    assert.equal(await p.locator("article h2").textContent(),project);
     assert.deepEqual(errors,[]);
     await context.close();
-    console.log("PASS",host,width,"two views, version save and read-only reopen, separate project and no external requests");
+    console.log("PASS",host,width,parent?"resume":"initial","two views, version save and read-only reopen, separate project and no external requests");
   }
 } finally {await browser.close();}

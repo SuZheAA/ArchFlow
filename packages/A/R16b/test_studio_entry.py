@@ -193,3 +193,58 @@ def test_mistaken_studio_as_workbench(tmp_path, monkeypatch, capsys):
     assert str(tmp_path) not in captured.err and "Traceback" not in captured.err
     assert "http://" not in captured.out
     assert [f.read_bytes() for f in libraries] == before
+
+
+
+@pytest.mark.parametrize("options", [[], ["--workbench"], ["--workbench", "--studio-record", "a.json",
+                                                           "--allow-simulated-write"]])
+def test_resume_needs_explicit_save_and_record(tmp_path, monkeypatch, options, capsys):
+    root = tmp_path / "unused"
+    monkeypatch.setattr(sys, "argv", ["demo", str(root), *options, "--resume-parent", "a.json", "0" * 64])
+    with pytest.raises(SystemExit) as error:
+        demo.main()
+    assert error.value.code == 2 and not root.exists()
+    assert "接续父版" in capsys.readouterr().err
+
+
+def test_resume_verified_before_main_and_bound_to_selected_record(tmp_path):
+    from packages.A.R16b.studio_entry import combined
+    from packages.A.R08a.history import History, MIGRATIONS
+
+    folder, root = tmp_path / "images", tmp_path / "work"
+    flow, pid, _, key, path = fixture(folder)
+    second = fixture(folder, "RH-O", (flow, pid))[4]
+    flow.archive.ws.store.migrate(extensions=MIGRATIONS)
+    history = History(flow)
+    run = json.loads(path.read_text(encoding="utf-8"))["record"]["run"]["run_id"]
+    base = history.save(pid, key, run, decision="keep", reason="保存原构图", comment="仅校样")
+    before = Jobs(flow.archive.ws).list(pid)
+    for record, version in [("wrong.json", base), (str(path), base), ("../" + path.name, base),
+                            (second.name, base), (path.name, "a" * 64)]:
+        with pytest.raises(ProjectError):
+            combined(root, [path, second], tmp_path, "token", allow_version_save=True,
+                     resume_parents=[(record, version)])
+        assert not root.exists()
+    app = combined(root, [second, path], tmp_path, "token", allow_version_save=True,
+                   resume_parents=[(path.name, base)])
+    origin = "http://127.0.0.1:8789"
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as client:
+            endpoint = "/api/studio/source?index="
+            assert (await client.get(endpoint + "1")).status_code == 403
+            client.headers.update({"Origin": origin, "X-Preview": "token"})
+            assert "parents" not in (await client.get(endpoint + "0")).json()
+            parents = (await client.get(endpoint + "1")).json()["parents"]
+            assert parents == [{"version": base, "seed": 42}]
+            assert (await client.get("/api/projects")).json() == []
+            assert Jobs(flow.archive.ws).list(pid) == before
+            row = (await client.post("/api/studio/submit", json=dict(
+                source=1, configuration=key, seed=17, confirmed=True))).json()
+            data = dict(slot=row["slot"], configuration=row["configuration"], run=row["run"],
+                        attempt=1, parent=base, decision="revise", reason="构图", comment="复核", confirmed=True)
+            saved = (await client.post("/api/studio/save", json=data)).json()
+            assert saved["project"] == pid and saved["simulated"]
+            assert history.trace(pid, saved["version"])[-1]["parent"] == base
+            assert (await client.get("/api/projects")).json() == []
+    asyncio.run(check())

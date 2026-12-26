@@ -25,7 +25,11 @@ def main():
                         help="选择独立图生图库中的任务 JSON 绝对路径，可重复")
     parser.add_argument("--allow-simulated-write", action="store_true")
     parser.add_argument("--allow-version-save", action="store_true", help="校样库已有版本表时允许保存版本")
+    parser.add_argument("--resume-parent", nargs=2, action="append", default=[], metavar=("RECORD", "VERSION"),
+                        help="校样任务文件名和历史父版完整版本号，可重复")
     args = parser.parse_args()
+    if args.resume_parent and not (args.studio_record and args.allow_version_save):
+        parser.error("接续父版须指定校样任务并启用版本保存")
     if args.allow_version_save and not args.studio_record:
         parser.error("版本保存只适用于明确选择的隔离校样库")
     if bool(args.studio_record) != args.allow_simulated_write or (args.studio_record and not args.workbench):
@@ -52,7 +56,7 @@ def main():
                 from .studio_entry import combined
                 token = token_urlsafe(32)
                 app = combined(args.data, args.studio_record, dest / "dist", token,
-                               allow_version_save=args.allow_version_save)
+                               allow_version_save=args.allow_version_save, resume_parents=args.resume_parent)
                 print(f"本机项目与隔离校样 http://127.0.0.1:8789/projects/#{token}", flush=True)
             elif args.workbench:
                 from .workbench import create

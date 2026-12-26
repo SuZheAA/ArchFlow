@@ -63,3 +63,13 @@ python -B -m packages.A.R16b.demo --workbench $Data --studio-record "$Images/RH-
 - Windows 复验使用 CI 虚拟环境运行 `python -B -m packages.A.R16b.studio_entry_check`。脚本使用新建临时库和已安装 Edge，验证两档宽度下新建主项目、进入校样、保存版本及只读重开。另用 `python -B -m pytest -q -p no:cacheprovider packages/A/R16b/test_studio_entry.py` 核对记录范围、撤权、跨库隔离及拒绝异常输入。
 
 在已打开的项目页粘贴本次启动的完整链接时，页面会重新核对校样入口，无需刷新。地址变更后过期的请求不再恢复旧入口。若启动时提示核对迁移版本，请先确认主目录没有误选另一套校样库。不要删除数据库或更改版本表。
+
+### 重启后接续已保存的父版
+
+先停服务、保留整库备份，再用原校样目录和完整版本号启动。下例使用同一个任务文件名，`$Version` 是 64 位小写十六进制版本号。
+
+```powershell
+python -B -m packages.A.R16b.demo --workbench $Data --studio-record "$Images/RH-P.json" --allow-simulated-write --allow-version-save --resume-parent RH-P.json $Version
+```
+
+最后一项只接受已选任务的文件名，须和 `--studio-record` 中的文件名完全一致，不填写路径。可以重复指定不同版本。校样会重验点名版本及其父链，不能跨视图。验证通过后才打开主库。打开校样并提交成功后，手动选择父版并核对完整摘要。默认不会选择历史父版。详细规则见[校样说明](../R17b/STUDIO.md)。
