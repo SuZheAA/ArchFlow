@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import os
 import sqlite3
+import json
 import stat
 import re
 from secrets import token_hex
@@ -170,6 +171,17 @@ class Workspace:
                 raise ProjectError("PROJECT_ARCHIVED")
             if bool(archive) == (name is not None):
                 raise ProjectError("INVALID_CHANGE")
+            if archive and sa.inspect(conn).has_table("runs"):
+                # 与任务认领同一写事务。兼容尚未安装 0003 的项目库。
+                records = conn.exec_driver_sql(
+                    "SELECT record FROM runs WHERE project_id=?", (key,))
+                for raw, in records:
+                    try:
+                        status = json.loads(raw)["run"]["status"]
+                    except (TypeError, KeyError, ValueError) as exc:
+                        raise ProjectError("STATE_INCONSISTENT") from exc
+                    if status == "running":
+                        raise ProjectError("PROJECT_HAS_RUNNING_JOB")
             now = timestamp()
             if now <= expected:
                 # 时间戳同时用作乐观锁，时钟回拨时仍须单调递增。
