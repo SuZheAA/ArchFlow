@@ -144,3 +144,33 @@ def test_archive_keeps_read_and_revocation_only(vault):
     a.revoke(pid, row["asset_id"])
     with pytest.raises(ProjectError, match="AUTH_DENIED"):
         a.read(pid, row["asset_id"])
+
+
+@pytest.mark.parametrize("damage", ["json", "rights", "null", "expiry", "naive", "asset", "project"])
+def test_corrupt_record_is_not_read_or_rewritten(vault, damage):
+    import json
+    a, pid = vault
+    raw = picture()
+    row = a.add(pid, raw, "原图", "自制", "本机")
+    aid = row["asset_id"]
+    if damage == "rights":
+        del row["rights"]["revoked_at"]
+    elif damage == "null":
+        row["rights"] = None
+    elif damage == "expiry":
+        row["rights"]["expires_at"] = "2027-02-31T01:02:03Z"
+    elif damage == "naive":
+        row["rights"]["expires_at"] = "2030-01-01T00:00:00"
+    elif damage == "asset":
+        row["asset_id"] = "ast_" + "0" * 24
+    elif damage == "project":
+        row["project_id"] = "prj_" + "1" * 24
+    broken = "{" if damage == "json" else json.dumps(row)
+    with a.ws.store.engine.begin() as db:
+        db.exec_driver_sql("UPDATE assets SET record=? WHERE asset_id=?", (broken, aid))
+    for op in (lambda: a.read(pid, aid), lambda: a.list(pid), lambda: a.revoke(pid, aid)):
+        with pytest.raises(ProjectError, match="SOURCE_MISMATCH|STATE_INCONSISTENT"):
+            op()
+    with a.ws.store.engine.connect() as db:
+        assert db.exec_driver_sql("SELECT record FROM assets").scalar_one() == broken
+    assert (a.ws.scope(pid, "files") / aid).read_bytes() == raw
