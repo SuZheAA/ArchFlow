@@ -45,7 +45,12 @@ try {
     }
     assert(await $('#snapshot').isHidden());
     // 只替换测试页的可选版本字段，验证旧版回执、切换和异常清屏。
+    const first=origin+'/api/0';
     const route=origin+'/api/1';
+    await page.route(first,async r=>{
+      const response=await r.fetch();
+      await r.fulfill({response,json:{...await response.json(),version:'a'.repeat(64),settings:[]}});
+    });
     await page.route(route,async r=>{
       const response=await r.fetch();
       await r.fulfill({response,json:{...await response.json(),version:'f'.repeat(64),
@@ -59,17 +64,49 @@ try {
     assert.equal(await $('#model').textContent(),'<i>测试</i>');
     assert.equal(await $('#model i').count(),0);
     assert.equal(await $('#settings').textContent(),'种子 0');
+    await page.waitForFunction(()=>document.querySelector('#slot option').textContent.includes('aaaaaaaa'));
+    assert.deepEqual(await $('#slot option').allTextContents(),['任务 1 · aaaaaaaa','任务 2 · ffffffff']);
+    assert.equal(await $('#slot').inputValue(),'1');
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await $('#slot').selectOption('0');
     await $('#output img').waitFor();
-    assert(await $('#snapshot').isHidden());
+    await $('#snapshot').waitFor();
+    assert.equal(await $('#settings').textContent(),'无参数');
+    await page.unroute(first);
+    await page.route(first,async r=>{
+      const response=await r.fetch();
+      await r.fulfill({response,json:{...await response.json(),version:'a'.repeat(64)}});
+    });
+    await $('#refresh').click();
+    await page.waitForFunction(()=>document.querySelector('#settings').textContent==='未提供');
+    await page.unroute(first);
+    await page.route(first,r=>r.fulfill({status:409}));
     await $('#slot').selectOption('1');
     await $('#snapshot').waitFor();
+    assert.equal(await $('#slot option').first().textContent(),'任务 1');
+    assert.equal(await $('#slot option').last().textContent(),'任务 2 · ffffffff');
+    // Delay a previously authorized sibling until after the next refresh fails.
+    await page.unroute(first);
+    await page.evaluate(()=>{
+      const json=Response.prototype.json;
+      Response.prototype.json=async function() {
+        const data=await json.call(this);
+        if (this.url.endsWith('/api/0')) {
+          Response.prototype.json=json;
+          return new Promise(resolve=>{window.finishOld=()=>resolve({...data,version:'b'.repeat(64)})});
+        }
+        return data;
+      };
+    });
+    await $('#refresh').click();
+    await page.waitForFunction(()=>!!window.finishOld);
     await page.unroute(route);
     await page.route(route,r=>r.fulfill({status:409}));
     await $('#refresh').click();
     await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('未能验证'));
     assert(await $('#snapshot').isHidden());
+    await page.evaluate(()=>window.finishOld());
+    assert.deepEqual(await $('#slot option').allTextContents(),['任务 1','任务 2']);
     for (const id of ['version','brief','model','settings']) assert.equal(await $('#'+id).textContent(),'');
     assert.deepEqual(errors,[]);
     console.log('PASS',width,'attempts, history, selection, independent zoom');
