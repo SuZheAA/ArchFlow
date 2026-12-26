@@ -32,4 +32,4 @@ python -B -m pytest -q -p no:cacheprovider packages/A/R04c
 python -B -m packages.A.R04c.recover ABSOLUTE_PROJECT_ROOT PROJECT_ID CONFIGURATION_SHA RUN_ID ATTEMPT --confirmed-stopped
 ```
 
-该命令将匹配的运行中尝试记为失败，不读取图像，不重新运行。重试时仍须重新核查授权。重复确认、尝试号过时或已收到结果均拒绝写入。该入口无法检测执行器是否尚在运行，应在确认实际中断后使用。
+必须完整输入 `--confirmed-stopped`，不接受缩写。该命令将匹配的运行中尝试记为失败，错误码为 `INTERRUPTED`，不读取图像，不重新运行。重试时仍须重新核查授权。重复确认、尝试号过时或已收到结果均拒绝写入。该入口无法检测执行器是否尚在运行，应在确认实际中断后使用。

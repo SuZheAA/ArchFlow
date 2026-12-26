@@ -1,6 +1,9 @@
 """仅在确认本机模拟进程已中断后，给对应的一次尝试记失败。"""
 import argparse
+import sqlite3
 from pathlib import Path
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from packages.A.R02b.compiler import digest
 from packages.A.R16b.projects import ProjectError, Projects
@@ -34,14 +37,14 @@ def confirm(flow, pid, key, rid, expected):
 
     try:
         item = Pending(flow.archive.ws).receive(
-            pid, rid, expected, uid("receipt"), error=failure("TIMEOUT", "已确认本机模拟中断"))
+            pid, rid, expected, uid("receipt"), error=failure("INTERRUPTED", "已确认本机模拟中断"))
     except (TypeError, KeyError, IndexError, ValueError) as exc:
         raise ProjectError("STATE_INCONSISTENT") from exc
     return item["run"]["status"]
 
 
 def main():
-    cli = argparse.ArgumentParser(description="确认本机图生图模拟已中断，仅将对应尝试记为失败")
+    cli = argparse.ArgumentParser(allow_abbrev=False, description="确认本机图生图模拟已中断，仅将对应尝试记为失败")
     cli.add_argument("root", type=Path)
     cli.add_argument("project")
     cli.add_argument("configuration")
@@ -52,10 +55,15 @@ def main():
     if not args.root.is_absolute() or not (args.root / "archflow.db").is_file():
         cli.error("请指定现有项目库绝对路径")
     try:
-        flow = Workflow(Projects(args.root).for_owner("local"))
+        projects = Projects(args.root)
+        if (args.root / "archflow.db").stat().st_size == 0:
+            cli.error("无法访问项目库，数据库为空")
+        flow = Workflow(projects.for_owner("local"))
         print(confirm(flow, args.project, args.configuration, args.run, args.attempt))
     except ProjectError as exc:
         cli.error(str(exc))
+    except (SQLAlchemyError, sqlite3.DatabaseError, OSError):
+        cli.error("无法访问项目库，请检查占用情况和数据库完整性")
 
 
 if __name__ == "__main__":
