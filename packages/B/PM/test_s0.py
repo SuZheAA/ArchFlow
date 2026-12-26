@@ -7,6 +7,7 @@ import io
 import json
 import subprocess
 import sys
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -94,6 +95,29 @@ class RehearsalTest(unittest.TestCase):
                 record = s0.rehearse({"kind": fault, "run": "warm", "stage": stage})
                 states = self.check(record, "fail")
                 self.assertEqual([name for name, state in states.items() if state == "fail"], [failed])
+
+    def test_blocked_reading_is_incomplete(self):
+        """收尾时读数卡住一次：各阶段极短且都完成，但时间线有空白，所以数据不全。"""
+        count, take = 0, pm.Sampler.take
+
+        def slow(sampler):
+            nonlocal count
+            if seen and count == 0:  # 子进程结束后的第一次读取
+                count = 1
+                time.sleep(1.5)
+            return take(sampler)
+
+        seen, execute = [], pm.execute
+
+        def marked(*args):
+            runs = execute(*args)
+            seen.append(True)
+            return runs
+
+        with mock.patch.object(pm.Sampler, "take", slow), mock.patch.object(pm, "execute", marked), mock.patch.object(pm, "MAX_GAP_MS", 1000):
+            record = s0.rehearse()
+            self.assertEqual(count, 1)
+            self.assertEqual(self.check(record, "incomplete"), {**statuses(record), "stages": "pass", "sampling": "not_run"})
 
     def test_deadline(self):
         """预约将尽时终止子进程，并留出收尾采样的时间。"""
@@ -314,6 +338,35 @@ class MeasureTest(pw_test.Case):
                 record = s0.build("s0-measure", facts, created, bound)
                 accepted = s0.verify(record) == [] and record["conclusion"] == "measured"
                 self.assertEqual(accepted, name == "不改动")
+
+    def test_sampling_must_be_continuous(self):
+        """A 在 d69d154 上的反例：删掉大部分采样并后移收尾，让 118 秒的去噪落在空白里。缺测记录可复算，但不得成功。"""
+        self.assertEqual(self.run_main()[0], 0)
+        base = json.loads(self.out.read_text(encoding="utf-8"))
+        created = datetime.strptime(base["created_at"], pm.UTC)
+        bound = {name: base[name] for name in ("env_ref", "pw_sha256")}
+
+        def edit(facts, keep, samples_shift, denoise_us):
+            facts["samples"] = [dict(row, run=None, stage=None, at_ms=row["at_ms"] + samples_shift, done_ms=row["done_ms"] + samples_shift)
+                                for row in facts["samples"][keep]]
+            for row in facts["idle_after"]:
+                row.update(at_ms=row["at_ms"] + 120_000, done_ms=row["done_ms"] + 120_000)
+            if denoise_us:
+                facts["runs"][0]["stages"][STAGES.index("denoise")]["us"] = denoise_us
+
+        for name, change in {"只留首条": (slice(0, 1), 0, 118_000_000), "只留末条并后移": (slice(-1, None), 120_000, 118_000_000),
+                             "单纯缺测": (slice(0, 1), 0, None)}.items():
+            with self.subTest(name):
+                facts = copy.deepcopy(base["facts"])
+                edit(facts, *change)
+                record = s0.build("s0-measure", facts, created, bound)
+                self.assertEqual((s0.verify(record), record["conclusion"], statuses(record)["sampling"]), ([], "incomplete", "not_run"))
+                facts["runs"].pop()  # 同样缺测的失败记录仍是失败，类别不丢
+                facts["evidence"].pop()
+                facts["runs"][0]["stages"][-1].update(status="failed", us=None, allocated=None, reserved=None)
+                facts["runs"][0]["failure"] = {"kind": "crash", "stage": "save"}
+                record = s0.build("s0-measure", facts, created, bound)
+                self.assertEqual((s0.verify(record), record["conclusion"]), ([], "fail"))
 
     def test_real_failures_are_kept(self):
         """真实入口的失败记录仍可复算，阶段和类别不丢。"""

@@ -43,7 +43,7 @@ def rehearsal_facts():
     for item in samples:  # 接在空载采样之后
         item.update(at_ms=item["at_ms"] + 1000, done_ms=item["done_ms"] + 1000)
     return {"reservation": None, "idle": [sample(100 * k) for k in range(5)], "runs": runs, "samples": samples,
-            "idle_after": [sample(100_000 + 100 * k) for k in range(5)]}
+            "idle_after": [sample(45_000 + 100 * k) for k in range(5)]}
 
 
 def idle_record(edit=lambda rows: None, slot=(), created=NOW, **change):
@@ -184,6 +184,26 @@ class JudgeTest(unittest.TestCase):
                 facts = rehearsal_facts()
                 change(facts)
                 self.assertEqual(self.judge(facts)[2], "incomplete")
+
+    def test_gaps_between_segments(self):
+        """空载到运行、运行到收尾，以及最后一次读取，都恰好允许 3000 毫秒。"""
+        def shift(rows, extra):
+            for item in rows:
+                item.update(at_ms=item["at_ms"] + extra, done_ms=item["done_ms"] + extra)
+
+        for extra, expected in ((0, "rehearsal_ok"), (1, "incomplete")):
+            for name in ("空载到运行", "运行到收尾", "最后一次读取"):
+                with self.subTest(name, extra=extra):
+                    facts = rehearsal_facts()
+                    idle, samples, after = facts["idle"], facts["samples"], facts["idle_after"]
+                    if name == "空载到运行":
+                        shift([*samples, *after], pm.MAX_GAP_MS - (samples[0]["at_ms"] - idle[-1]["at_ms"]) + extra)
+                    elif name == "运行到收尾":
+                        shift(after, pm.MAX_GAP_MS - (after[0]["at_ms"] - samples[-1]["at_ms"]) + extra)
+                    else:
+                        after[-1]["done_ms"] = after[-1]["at_ms"] + pm.MAX_GAP_MS + extra
+                    record = pm.build("rehearsal", facts, NOW)
+                    self.assertEqual((pm.verify(record), record["conclusion"]), ([], expected))
 
     def test_idle_thresholds(self):
         for change, expected in (({}, "ready"), ({"used": 8188 - 3103}, "ready"), ({"used": 8188 - 3102}, "fail"),

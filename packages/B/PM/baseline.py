@@ -271,7 +271,8 @@ def check_facts(facts: dict, idle_count: int, with_runs: bool) -> list[dict]:
         checks.append({"id": name, "status": "not_run" if ok is None else "pass" if ok else "fail"})
 
     def steady(samples):
-        times = [item["at_ms"] for item in samples]
+        # 末尾补上最后一次读取的完成时间，这次读取过久也算间断
+        times = [item["at_ms"] for item in samples] + [item["done_ms"] for item in samples[-1:]]
         return None not in [item["used_mib"] for item in samples] and all(b - a <= MAX_GAP_MS for a, b in zip(times, times[1:]))
 
     sampled = len(idle) == idle_count and steady(idle)
@@ -286,8 +287,8 @@ def check_facts(facts: dict, idle_count: int, with_runs: bool) -> list[dict]:
         add("stages", False if failed else whole or None)
         add("no_spill", not any(spilled(run, facts["samples"]) for run in runs) if whole else None)
         after = facts["idle_after"]
-        add("sampling", (bool(facts["samples"]) and steady(facts["samples"]) and len(after) == idle_count
-                         and steady(after)) or None)
+        # 三段连成一条时间线，段与段之间的空白也算间断。缺测只能是 not_run，记录仍可复算
+        add("sampling", (bool(facts["samples"]) and len(after) == idle_count and steady([*idle, *facts["samples"], *after])) or None)
     return checks
 
 
