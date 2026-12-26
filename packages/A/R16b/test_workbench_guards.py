@@ -2,7 +2,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from packages.A.R16b.workbench import create
-from packages.A.R16b.projects import Projects
+from packages.A.R16b.projects import Projects, ProjectError
 from packages.A.R16e.jobs import Jobs
 from packages.A.R16f import adapters
 from packages.A.R16g.test_templates import FIELDS
@@ -167,3 +167,21 @@ def test_preset_io_failure(desk, monkeypatch, full):
     assert [p["key"] for p in client.get(url).json()] == [key]
     assert client.get(url + "/" + key).status_code == 200
     assert not client.get(root + "/work").json()["jobs"]
+
+
+def test_direct_archive_serializes_with_job_creation(desk, tmp_path):
+    client, root, body, project = desk
+    ws = Projects(tmp_path).for_owner("local")
+    pid = project["project_id"]
+    sibling = ws.create("可归档")
+    prior = client.post(root + "/jobs", json=body).json()["run"]
+    pending, _ = Jobs(ws).submit(pid, "pending-direct", prior["request"])
+    with pytest.raises(ProjectError, match="PROJECT_HAS_RUNNING_JOB"):
+        ws.update(pid, expected=project["updated_at"], archive=True)
+    assert ws.open(pid)["updated_at"] == project["updated_at"]
+    assert ws.update(sibling["project_id"], expected=sibling["updated_at"],
+                     archive=True)["status"] == "archived"
+    renamed = ws.update(pid, expected=project["updated_at"], name="处理中")
+    recover = root + "/jobs/" + pending["run"]["run_id"] + "/recover"
+    assert client.post(recover, json={"expected": 1}).status_code == 200
+    assert ws.update(pid, expected=renamed["updated_at"], archive=True)["status"] == "archived"
