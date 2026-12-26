@@ -1,0 +1,51 @@
+"""在临时库内生成一组成功和一组可重试任务，退出时关闭本地服务。"""
+from pathlib import Path
+import os
+import secrets
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+
+import uvicorn
+
+from .preview import Preview, application
+from .test_preview import panel, ready
+
+
+def check(root):
+    failed, _ = panel(root, "SU-P", True)
+    flow, pid = failed.flow, failed.pid
+    _, _, key = ready(flow, pid, "RH-O")
+    item, _ = flow.submit(pid, key, "second")
+    rid = item["run"]["run_id"]
+    flow.execute(pid, key, rid, 1)
+    try:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+            token = secrets.token_urlsafe(32)
+            app = application([failed, Preview(flow, pid, key, rid)], port, token)
+            server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="error"))
+            worker = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+            worker.start()
+            try:
+                for _ in range(100):
+                    if server.started:
+                        break
+                    time.sleep(.1)
+                if not server.started:
+                    raise RuntimeError("本地服务启动失败")
+                subprocess.run(["node", str(Path(__file__).with_name("check.mjs")), str(port)],
+                               env=dict(os.environ, PREVIEW_TOKEN=token), check=True, timeout=90)
+            finally:
+                server.should_exit = True
+                worker.join(5)
+    finally:
+        flow.archive.ws.store.engine.dispose()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder:
+        check(Path(folder))

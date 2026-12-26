@@ -1,0 +1,93 @@
+const $ = id => document.getElementById(id);
+const token = location.hash.slice(1);
+const labels = {running:'执行中', failed:'失败', succeeded:'成功'};
+const figures = ['original','output'].map(id => {
+  const container = $(id);
+  const button = container.querySelector('button');
+  const area = container.querySelector('div');
+  const name = id === 'original' ? '原图' : '结果';
+  const image = container.querySelector('img');
+  function zoom(on) {
+    area.classList.toggle('large',on);
+    button.textContent = on ? '适合窗口' : '放大'+name;
+    button.setAttribute('aria-pressed',String(on));
+  }
+  button.onclick = () => zoom(!area.classList.contains('large'));
+  return {
+    id,
+    reset() {
+      image.hidden = button.disabled = true;
+      if (image.hasAttribute('src')) URL.revokeObjectURL(image.src);
+      image.removeAttribute('src');
+      area.scrollTo(0,0);
+      container.querySelector('small').textContent='';
+      zoom(false);
+    },
+    async show(blob, size) {
+      image.src = URL.createObjectURL(blob);
+      await image.decode();
+      container.querySelector('small').textContent = size.width+' × '+size.height;
+      image.hidden = button.disabled = false;
+    }
+  };
+});
+const slot=$('slot'), attempt=$('attempt'), retry=$('retry'), status=$('status');
+function clear() {
+  figures.forEach(f=>f.reset());
+  $('output').querySelector('span').hidden=false;
+  $('detail').textContent='';
+  retry.hidden=true;
+}
+async function api(path, method='GET') {
+  const r=await fetch('/api/'+path,{method,cache:'no-store',headers:{'X-Preview':token}});
+  if (!r.ok) throw Error('无法核验该任务。请检查授权、文件和最新尝试号。');
+  return r;
+}
+let busy=false;
+async function load(mode) {
+  if (busy) return;
+  busy=true;
+  clear();
+  const actions=[slot,attempt,$('refresh'),retry];
+  actions.forEach(a=>a.disabled=true);
+  status.textContent=mode==='retry'?'已请求新尝试…':'正在核验文件…';
+  try {
+    if (!slot.options.length) {
+      const n=await (await api('count')).json();
+      for(let i=0;i<n;i++) slot.add(new Option('任务 '+(i+1),String(i)));
+    }
+    const id=slot.value;
+    const r=mode==='retry' ? await api(id+'/'+attempt.value+'/retry','POST')
+      : await api(id+(mode==='select'?'?number='+attempt.value:''));
+    const data=await r.json();
+    attempt.replaceChildren(...data.attempts.map(a=>
+      new Option('#'+a.number+' · '+labels[a.status],a.number,false,a.number===data.selected)));
+    const row=data.attempts[data.selected-1];
+    const blobs=await Promise.all(figures.map(async f=>data[f.id]?
+      (await api(id+'/'+row.number+'/'+f.id)).blob():null));
+    for(let i=0;i<figures.length;i++) {
+      if(blobs[i]) await figures[i].show(blobs[i],data[figures[i].id]);
+    }
+    $('output').querySelector('span').hidden=!!data.output;
+    $('detail').textContent=[data.host==='rhino'?'Rhino':'SketchUp',
+      data.projection==='perspective'?'透视':'平行',data.run].join(' · ');
+    status.textContent=['尝试 #'+row.number,labels[row.status],row.error,
+      data.effective?'有效结果 #'+data.effective:'暂无有效结果',
+      '本次迟到回执 '+row.late+' 条'].filter(Boolean).join(' · ');
+    retry.hidden=!data.retryable;
+  } catch {
+    clear();
+    attempt.replaceChildren();
+    status.textContent='未能验证授权、文件或尝试状态。请刷新后核对，系统不会自动重试。';
+  } finally {
+    actions.forEach(a=>a.disabled=false);
+    busy=false;
+  }
+}
+slot.onchange=()=>load('latest');
+attempt.onchange=()=>load('select');
+$('refresh').onclick=()=>load('latest');
+retry.onclick=()=>load('retry');
+window.addEventListener('pagehide',clear);
+window.addEventListener('pageshow',e=>{if(e.persisted) load('latest')});
+load('latest');
