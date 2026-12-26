@@ -157,3 +157,34 @@ def test_concurrent_identical_decisions(tmp_path):
     with ThreadPoolExecutor(max_workers=3) as workers:
         versions = list(workers.map(lambda _: save(h, pid, item), range(3)))
     assert len(set(versions)) == len(h.tree(pid)) == 1
+
+
+def test_revocation_before_trace_returns(tmp_path, monkeypatch):
+    h, pid = start(tmp_path)
+    first = run(h, pid)
+    vid = save(h, pid, first)
+    original = h._trace
+
+    def revoke_after_read(*args):
+        result = original(*args)
+        h.flow.archive.revoke(pid, first[2][0]["asset_id"])
+        return result
+
+    monkeypatch.setattr(h, "_trace", revoke_after_read)
+    with pytest.raises(ProjectError, match="AUTH_DENIED"):
+        h.trace(pid, vid)
+
+
+def test_incomplete_run_is_controlled(tmp_path):
+    import json
+    h, pid = start(tmp_path)
+    first = run(h, pid)
+    vid = save(h, pid, first)
+    with h.ws.store.engine.begin() as db:
+        row = json.loads(db.exec_driver_sql("SELECT record FROM runs").scalar_one())
+        del row["run"]["attempts"]
+        db.exec_driver_sql("UPDATE runs SET record=?", (json.dumps(row),))
+    with pytest.raises(ProjectError, match="STATE_INCONSISTENT"):
+        save(h, pid, first)
+    with pytest.raises(ProjectError, match="STATE_INCONSISTENT"):
+        h.trace(pid, vid)
