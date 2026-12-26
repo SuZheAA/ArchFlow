@@ -193,12 +193,25 @@ def create(root):
 
     @api.post("/jobs/{rid}/recover")
     def recover(pid: str, rid: str, body: Retry):
+        class Pending(jobs.Jobs):
+            def _get(self, db, project, run_id):
+                # receive 取得 SQLite 写锁后再核对，避免另一进程已确认或重试。
+                item = super()._get(db, project, run_id)
+                run = item["run"]
+                attempts = run["attempts"]
+                if (item["mode"] != "simulated" or run["project_id"] != project
+                        or run["run_id"] != run_id or run["status"] != "running"
+                        or len(attempts) != body.expected
+                        or attempts[-1]["attempt_no"] != body.expected
+                        or attempts[-1]["status"] != "running"
+                        or run["effective_attempt_no"] is not None
+                        or item["result"] is not None or item["output"] is not None):
+                    raise ProjectError("STATE_INCONSISTENT")
+                return item
+
         with serial:
-            run = ledger.read(pid, rid)["run"]
-            if run["status"] != "running" or len(run["attempts"]) != body.expected:
-                raise ProjectError("STATE_INCONSISTENT")
-            return ledger.receive(pid, rid, body.expected, token_hex(12),
-                                  error=jobs.failure("INTERRUPTED", "已确认本机模拟中断"))
+            return Pending(ws).receive(pid, rid, body.expected, token_hex(12),
+                                       error=jobs.failure("INTERRUPTED", "已确认本机模拟中断"))
 
     app.include_router(api)
     return app
