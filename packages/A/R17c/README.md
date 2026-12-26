@@ -1,0 +1,22 @@
+# R17c　按版本重开
+
+版本包保存在项目内，由 R08a 的版本号、设计父链和原有的不可变引用组成。保留整个项目库，包括数据库、配置和文件。只有一个摘要无法恢复。只支持本机 R04c 模拟任务。
+
+```python
+from packages.A.R17c.reopen import Version
+
+version = Version(flow, project_id, version_id)
+saved = version.restore()
+original = saved["images"]["original"][1]
+result = saved["images"]["output"][1]
+```
+
+flow 是已验证项目归属的 Workflow。版本号来自 History.save 或 History.tree。每次恢复都按父链核对运行、相机、素材、归属及授权，逐版回放固定模板并校验模型声明和提示摘要。返回 chain、template、request、capability、view、images 和模拟标记。三种图像按原图、标准图和结果提供元数据与字节。只在授权有效的本地流程中即时使用，不缓存、不外发。恢复不调用模型，不提交或重试任务。缺件或数据错误返回 ProjectError。读取时若发生并发写入，可能返回 VERSION_STALE，可重新读取。
+
+在项目根目录使用 CI 环境，按顺序打开同一项目的一个或多个版本。
+
+```text
+python -B -m packages.A.R17c.reopen ABSOLUTE_PROJECT_ROOT PROJECT_ID VERSION_ID [VERSION_ID ...] --port 8721
+```
+
+项目库路径须包含 archflow.db。默认所有者 local。省略端口仅打印各版摘要、提示版本、模型和参数。指定端口时打开终端打印的完整本机链接，按 Ctrl+C 结束。链接含临时令牌，请勿共享。网页复用 R17b 对照，按传入顺序切换版本。只读模式拒绝重试。缺少原编译器时拒绝恢复。版本包不包含模型权重。
