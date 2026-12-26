@@ -240,3 +240,28 @@ def test_empty_key_and_stale_view(tmp_path):
                            (view["source_view_id"],))
     with pytest.raises(ProjectError, match="DIGEST_MISMATCH"):
         flow.archive.read(pid, output["asset_id"])
+
+
+@pytest.mark.parametrize("problem", [KeyError, AssertionError, ArithmeticError])
+def test_unexpected_executor_exception_is_settled(tmp_path, monkeypatch, problem):
+    flow, pid = project(tmp_path)
+    view, brief, key = ready(flow, pid, "RH-O")
+    rec, _ = flow.submit(pid, key, "interrupted")
+    rid = rec["run"]["run_id"]
+
+    def interrupted(*args):
+        raise problem("diagnostic_must_not_leak")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(w, "simulate", interrupted)
+        failed = flow.execute(pid, key, rid, 1)
+    attempt = failed["run"]["attempts"][0]
+    assert failed["run"]["status"] == "failed" and failed["output"] is None
+    assert attempt["error"]["code"] == "INTERRUPTED" and attempt["error"]["stage"] == "inference"
+    assert "diagnostic_must_not_leak" not in str(failed)
+    flow.retry(pid, key, rid, 1)
+    good = flow.execute(pid, key, rid, 2)
+    assert good["run"]["effective_attempt_no"] == 2
+    assert not check_if(flow, pid, brief, view, good)
+    late = flow._bound(pid, key).receive(pid, rid, 1, "late", png=b"invalid")
+    assert late["result"] == good["result"]
