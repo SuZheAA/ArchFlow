@@ -128,3 +128,29 @@ def test_archive_is_read_only_and_still_checks_files(tmp_path, failed):
     normal_path.write_bytes(b"broken")
     with pytest.raises(ProjectError, match="DIGEST_MISMATCH"):
         card.read(1, "original")
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_previous_capability_is_view_only(tmp_path, monkeypatch, failed):
+    card, view = panel(tmp_path, failed=failed)
+    original = card.read(1, "original")
+    output = None if failed else card.read(1, "output")
+    old = w.capability
+
+    def upgraded():
+        cap = old()
+        cap["model"]["revision"] = "2027.1"
+        return cap
+
+    monkeypatch.setattr(w, "capability", upgraded)
+    state = card.read()
+    assert state["stale"] and not state["archived"] and not state["retryable"]
+    assert original == card.read(1, "original")
+    if output:
+        assert output == card.read(1, "output")
+    with pytest.raises(ProjectError):
+        card.retry(1)
+    card.flow.archive.revoke(card.pid, view["asset_id"])
+    for image in [None, "original", "output"]:
+        with pytest.raises(ProjectError):
+            card.read(1, image)
