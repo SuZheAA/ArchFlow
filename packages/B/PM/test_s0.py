@@ -6,6 +6,7 @@ import inspect
 import io
 import json
 import subprocess
+import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,7 +15,7 @@ from unittest import mock
 
 from packages.B.PE import env_fingerprint as pe
 from packages.B.PM import baseline as pm, s0, s0_worker
-from packages.B.PM.worker import RUNS, STAGES, STEPS, Blank, Numeric
+from packages.B.PM.worker import RUNS, STAGES, STEPS, Blank, Condition, Numeric
 from packages.B.PW import check_weights as pw, test_check_weights as pw_test
 
 FULL = None
@@ -77,6 +78,16 @@ class RehearsalTest(unittest.TestCase):
                 self.assertEqual(record["facts"]["runs"][-1]["failure"], {"kind": kind, "stage": "load"})
                 self.assertIn("latent", record["facts"]["evidence"][0]["digests"])  # 失败前的证据仍在
 
+    def test_wrong_input_fails_in_its_own_stage(self):
+        """输入与计划不符时，记为 preprocess 阶段的 condition，已完成的一轮仍保留，记录可复算。"""
+        for run, count in (("cold", 1), ("warm", 2)):
+            with self.subTest(run):
+                record = s0.rehearse({"kind": "input", "run": run, "stage": "preprocess"})
+                self.check(record, "fail")
+                self.assertEqual(len(record["facts"]["runs"]), count)
+                self.assertEqual(record["facts"]["runs"][-1]["failure"], {"kind": "condition", "stage": "preprocess"})
+                self.assertNotIn("input", record["facts"]["evidence"][-1]["digests"])
+
     def test_wrong_results(self):
         for fault, stage, failed in (("drift", "denoise", "repeatable"), ("effective", "save", "effective"), ("slow", "denoise", "no_spill")):
             with self.subTest(fault):
@@ -132,10 +143,22 @@ class VerifyTest(unittest.TestCase):
 
     def test_over_cap_fails(self):
         def edit(facts):
-            facts["runs"][0]["stages"][4]["reserved"] = (facts["cap_mib"] + 2) * pe.MIB
+            facts["runs"][0]["stages"][4]["reserved"] = facts["cap_mib"] * pe.MIB + extra
 
-        record = self.rebuild(edit)
-        self.assertEqual((s0.verify(record), record["conclusion"], statuses(record)["within_cap"]), ([], "fail", "fail"))
+        for extra, state, conclusion in ((0, "pass", "rehearsal_ok"), (1, "fail", "fail")):  # 恰好等于上限可以，多 1 字节不行
+            with self.subTest(extra):
+                record = self.rebuild(edit)
+                self.assertEqual((s0.verify(record), record["conclusion"], statuses(record)["within_cap"]), ([], conclusion, state))
+
+    def test_least_allocated(self):
+        """下限按清单手算：编码器 2 为 1,389,382,176，VAE 为 167,335,342 的两倍，主干为 5,135,149,760 的八分之一，各留 1%。"""
+        least = s0.least_allocated()
+        self.assertEqual(least, {"text": 1375488354, "encode": 331323977, "denoise": 635474782, "decode": 331323977})
+        for name, value in least.items():
+            for allocated, state in ((value, "pass"), (value - 1, "fail")):
+                with self.subTest(name=name, state=state):
+                    record = self.rebuild(lambda f: f["runs"][1]["stages"][STAGES.index(name)].update(allocated=allocated))
+                    self.assertEqual((s0.verify(record), statuses(record)["gpu_peaks"]), ([], state))
 
     def test_relabel_and_every_field(self):
         base = full()
@@ -154,6 +177,54 @@ class VerifyTest(unittest.TestCase):
             self.assertTrue(s0.verify(value))
 
 
+class DurationTest(unittest.TestCase):
+    """手写时间线，边界可以手算。间隔 1 秒，每次读取 100 毫秒。"""
+
+    def facts(self, spent, labels, after=True):
+        def row(at, stage=None):
+            return {"at_ms": at, "done_ms": at + 100, "run": stage and "cold", "stage": stage}
+
+        stages = [{"name": name, "us": value if value is None else value * 1000} for name, value in spent.items()]
+        return {"idle": [row(0)], "runs": [{"run": "cold", "stages": stages}],
+                "samples": [row(1000 * k, name) for k, name in enumerate(labels, 1)],
+                "idle_after": [row(1000 * (len(labels) + 1))] if after else []}
+
+    def accepts(self, facts):
+        try:
+            s0.check_durations(facts, 1000)
+            return True
+        except pm.Malformed:
+            return False
+
+    def test_sampled_stage(self):
+        """text 采到 2000 和 3000 两次：前一次采样从 1000 开始，后一次到 4100 结束，所以在 100 到 4100 毫秒之间。"""
+        labels = ["preprocess", "text", "text", "encode", "encode"]
+        for value, expected in ((4100, False), (3900, True), (3901, False), (100, True), (99, False), (7_200_000, False)):
+            with self.subTest(value):  # 上限另受合计约束：text 夹在 1100 与 4000 之间，加 1000 偏差为 3900
+                self.assertEqual(self.accepts(self.facts({"preprocess": 0, "text": value, "encode": 1100}, labels)), expected)
+
+    def test_unsampled_stage(self):
+        """没有采到的阶段最长为相邻两次采样的跨度 1100 毫秒，加上允许的偏差。"""
+        labels = ["preprocess", None, "encode"]
+        for value, expected in ((2100, True), (2101, False)):
+            with self.subTest(value):
+                self.assertEqual(self.accepts(self.facts({"preprocess": 0, "text": value, "encode": 0}, labels)), expected)
+
+    def test_total_and_order(self):
+        spent = {"preprocess": 1500, "text": 1500, "encode": 1500}
+        self.assertTrue(self.accepts(self.facts(spent, [None] * 3)))  # 100 到 4000，加偏差为 4900
+        self.assertFalse(self.accepts(self.facts({**spent, "load": 1500}, [None] * 3)))
+        self.assertFalse(self.accepts(self.facts(spent, ["text", "preprocess"])))
+        self.assertFalse(self.accepts(self.facts(spent, ["decode"])))
+
+    def test_unfinished_stage_and_missing_tail(self):
+        """被终止的阶段没有耗时，期限用尽时也可能没有收尾采样，都属合法失败。"""
+        spent = {"preprocess": 100, "text": None}
+        for after in (True, False):
+            self.assertTrue(self.accepts(self.facts(spent, ["preprocess", *["text"] * 20], after)))
+        self.assertFalse(self.accepts(self.facts({"preprocess": 100, "text": 9000}, ["preprocess", "text", "text"], False)))
+
+
 class MeasureTest(pw_test.Case):
     """真实命令的前置检查。权重是自造小文件，显卡读数是虚构的，推理子进程换成演练。"""
 
@@ -165,11 +236,12 @@ class MeasureTest(pw_test.Case):
         self.table, self.out = self.top / "slots.csv", self.top / "out" / "pm.json"
         self.out.parent.mkdir()
         self.book()
-        self.total, self.jobs, launch = 8188, [], s0.launch
+        self.total, self.jobs, self.fault, launch = 8188, [], {}, s0.launch
 
         def stand_in(sampler, job, log, heartbeat_s, reserve_s):
             self.jobs.append(job)
-            return launch(sampler, {"kit": "fake", "fault": {}, "cap_mib": job["cap_mib"]}, subprocess.DEVNULL, 60, 0)
+            fake = {"kit": "fake", "fault": self.fault, "cap_mib": job["cap_mib"], "input_sha256": job["input_sha256"]}
+            return launch(sampler, fake, subprocess.DEVNULL, 60, 0)
 
         def reading(timeout):
             return dict(zip(pm.READINGS, (500, 7458, self.total, 0)))
@@ -202,12 +274,58 @@ class MeasureTest(pw_test.Case):
         self.assertIn("由负责人决定", text)
         record = json.loads(self.out.read_text(encoding="utf-8"))
         self.assertEqual((record["conclusion"], record["synthetic"]), ("measured", False))
-        self.assertEqual(self.jobs, [{"kit": "s0", "folder": str(self.folder), "out": str(self.out), "cap_mib": 7458 - 512}])
+        self.assertEqual(self.jobs, [{"kit": "s0", "folder": str(self.folder), "out": str(self.out), "cap_mib": 7458 - 512,
+                                      "input_sha256": s0.plan()["input_sha256"]}])
         self.assertEqual(s0.verify(record, pm.bindings(self.pe, self.pw)), [])
         old = copy.deepcopy(record)
         old["facts"]["weights"]["created_at"] = "2026-01-01T00:00:00Z"
         self.assertTrue(s0.verify(old))
         self.assertEqual(self.run_main()[0], 2)  # 不覆盖
+
+    def test_rebuilt_records(self):
+        """改动事实后用 evaluate 重建汇总、检查项和结论。A 的反例都不得再得到成功结论。"""
+        self.assertEqual(self.run_main()[0], 0)
+        base = json.loads(self.out.read_text(encoding="utf-8"))
+        denoise, window = STAGES.index("denoise"), base["facts"]["samples"][-1]["done_ms"] - base["facts"]["samples"][0]["at_ms"]
+
+        def digests(*runs):
+            return lambda f: [f["evidence"][index]["digests"].update(input="c" * 64) for index in runs]
+
+        def stages(**values):
+            return lambda f: [stage.update(values) for run in f["runs"] for stage in run["stages"]]
+
+        def slow(index, us):
+            return lambda f: f["runs"][0]["stages"][index].update(us=us)
+
+        cases = {
+            "冷热输入同错": digests(0, 1), "冷启动输入错": digests(0), "热复验输入错": digests(1),
+            "去噪 7200 秒": slow(denoise, 7200 * 10**6), "超出采样窗 5 秒": slow(0, (window + 5000) * 1000),
+            "每个阶段都超出采样窗": stages(us=(window + 5000) * 1000), "峰值全为 0": stages(allocated=0, reserved=0),
+            "已分配全为 0": stages(allocated=0), "逐步耗时为 0": lambda f: f["runs"][0].update(step_us=[0] * STEPS),
+            "加载耗时为 0": lambda f: f["evidence"][1]["load_us"].update(unet=0),
+            "超过总期限": lambda f: [row.update(at_ms=row["at_ms"] + 2 * 10**6, done_ms=row["done_ms"] + 2 * 10**6) for row in f["idle_after"]],
+        }
+        created = datetime.strptime(base["created_at"], pm.UTC)
+        bound = {name: base[name] for name in ("env_ref", "pw_sha256")}
+        for name, edit in {"不改动": lambda f: None, **cases}.items():
+            with self.subTest(name):
+                facts = copy.deepcopy(base["facts"])
+                edit(facts)
+                record = s0.build("s0-measure", facts, created, bound)
+                accepted = s0.verify(record) == [] and record["conclusion"] == "measured"
+                self.assertEqual(accepted, name == "不改动")
+
+    def test_real_failures_are_kept(self):
+        """真实入口的失败记录仍可复算，阶段和类别不丢。"""
+        for number, (kind, stage, failure) in enumerate((("input", "preprocess", "condition"), ("cuda_oom", "denoise", "cuda_oom"),
+                                                         ("sync_oom", "decode", "cuda_oom"), ("exit", "load", "crash"))):
+            with self.subTest(kind):
+                self.fault = {"kind": kind, "run": "warm", "stage": stage}
+                out = self.out.with_name(f"f{number}.json")
+                self.assertEqual(self.run_main(out=out)[0], 1)
+                record = json.loads(out.read_text(encoding="utf-8"))
+                self.assertEqual((s0.verify(record), record["conclusion"], record["synthetic"]), ([], "fail", False))
+                self.assertEqual(record["facts"]["runs"][1]["failure"], {"kind": failure, "stage": stage})
 
     def test_refusals_before_touching_the_gpu(self):
         def damage():
@@ -300,7 +418,7 @@ class OrderTest(unittest.TestCase):
                                                 "transformers": transformers, "packages.A.GPU.run": server})
         patch.start()
         self.addCleanup(patch.stop)
-        self.kit = s0_worker.S0Kit({"folder": "/w", "out": "/o/pm.json", "cap_mib": 4000}, self.tell)
+        self.kit = s0_worker.S0Kit({"folder": "/w", "out": "/o/pm.json", "cap_mib": 4000, "input_sha256": s0.plan()["input_sha256"]}, self.tell)
         self.kit.pixels = None
 
     def tell(self, kind, /, **body):
@@ -344,7 +462,23 @@ class OrderTest(unittest.TestCase):
     def test_wrong_runtime_is_refused(self):
         self.torch.cuda.get_device_name.return_value = "NVIDIA GeForce RTX 4090 D"
         with self.assertRaises(RuntimeError):
-            s0_worker.S0Kit({"folder": "/w", "out": "/o/pm.json", "cap_mib": 4000}, self.tell)
+            s0_worker.S0Kit({"folder": "/w", "out": "/o/pm.json", "cap_mib": 4000, "input_sha256": "0" * 64}, self.tell)
+
+    def test_input_is_read_once(self):
+        """核验和解码须是同一份字节。第二次读取会得到别的内容。"""
+        image = sys.modules["PIL"].Image
+        good = s0_worker.INPUT.read_bytes()
+        with mock.patch.object(s0_worker, "INPUT") as source:
+            source.read_bytes.side_effect = [good, b"changed"]
+            self.kit.preprocess("cold")
+            self.assertEqual(source.read_bytes.call_count, 1)
+            self.assertEqual(image.open.call_args.args[0].getvalue(), good)
+            image.open.reset_mock()
+            self.told.clear()
+            with self.assertRaises(Condition):
+                self.kit.preprocess("warm")
+        image.open.assert_not_called()
+        self.assertEqual(self.told, [])  # 不回报与计划不符的摘要
 
     def test_guard(self):
         s0_worker.guard("socket.connect", (None, ("127.0.0.1", 80)))

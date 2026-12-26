@@ -43,6 +43,8 @@ MEASURE_S = 1800  # 冷热两次的总时限
 STAGE_S = 300  # 超过这个时间没有新消息即判为卡死
 WEIGHTS_FRESH_S = 300  # 权重重新核验到开始采集的最长间隔
 AFTER_S = 45  # 留给终止子进程和收尾采样
+SKEW_MS = 1000  # 子进程计时与父进程采样之间允许的偏差，含消息延迟
+DURATION_S = 2 * KINDS["s0-measure"]["idle_count"] + MEASURE_S + AFTER_S  # 整次采集的期限
 
 
 def config() -> dict:
@@ -56,7 +58,7 @@ def source_digests() -> dict[str, str]:
 def plan() -> dict:
     """同一编号表示代码、参数和输入都相同。"""
     limits = {"headroom_mib": HEADROOM_MIB, "min_free_mib": pm.MIN_FREE_MIB, "measure_s": MEASURE_S, "stage_s": STAGE_S,
-              "weights_fresh_s": WEIGHTS_FRESH_S, "after_s": AFTER_S}
+              "weights_fresh_s": WEIGHTS_FRESH_S, "after_s": AFTER_S, "skew_ms": SKEW_MS}
     settings = config()
     body = {"arm": "N", "runs": list(RUNS), "offload": settings["offload"], "steps_run": STEPS, "limits": limits,
             "input_sha256": hashlib.sha256(child.INPUT.read_bytes()).hexdigest(), "sources": source_digests()}
@@ -67,6 +69,20 @@ def cap(idle: list[dict], count: int) -> int | None:
     """本组开始前按最低空闲量算定一次，冷热共用，中途不重算。读数不全时不给上限。"""
     free = pm.known(idle, "free_mib")
     return max(0, min(free) - HEADROOM_MIB) if len(free) == len(idle) == count else None
+
+
+def least_allocated() -> dict[str, int]:
+    """各阶段已分配峰值的必要下限，单位字节。只由清单里的文件大小推出，低于它说明模型没有进显存或读数无效。
+
+    文本：较大的编码器须整个进显存。VAE：文件是 FP16，按 FP32 加载，所以加倍。
+    去噪：主干分为 3 个下采样块、1 个中间块、3 个上采样块和其余部分，共 8 份，最大的一份不小于平均值。
+    留 1% 给文件头等非权重内容。这只是必要条件，不是预期峰值。
+    """
+    size = {row["path"].split("/")[0]: row["bytes"] for row in pw.weights.files()
+            if row["repo"].endswith("/" + child.BASE) and row["path"].endswith(".safetensors")}
+    vae = 2 * size["vae"]
+    return {name: value * 99 // 100 for name, value in {
+        "text": max(size["text_encoder"], size["text_encoder_2"]), "encode": vae, "denoise": size["unet"] // 8, "decode": vae}.items()}
 
 
 # ---------- 核对（纯函数，verify 会重放） ----------
@@ -98,7 +114,10 @@ def evaluate(kind: str, facts: dict) -> tuple[dict, list[dict], str]:
     add("effective", all(json.dumps(item["effective"], sort_keys=True) == wanted for item in seen) if full else None)
     add("repeatable", all(seen[0]["digests"][name] == seen[1]["digests"][name] for name in child.REPEATED) if full else None)
     peaks = [stage["reserved"] for run in runs for stage in run["stages"] if stage["reserved"] is not None]
-    add("within_cap", max(peaks) <= (facts["cap_mib"] + 1) * pe.MIB if whole else None)
+    add("within_cap", max(peaks) <= facts["cap_mib"] * pe.MIB if whole else None)
+    least = least_allocated()
+    add("gpu_peaks", all(stage["allocated"] >= least.get(stage["name"], 0) for run in runs for stage in run["stages"]) if whole else None)
+    add("timing", all(value > 0 for run, item in zip(runs, seen) for value in (*run["step_us"], *item["load_us"].values())) if full else None)
     summary = {**pm.summarize(facts), "cap_mib": facts["cap_mib"], "reserved_peak": max(peaks, default=None),
                "same_output": seen[0]["digests"]["output"] == seen[1]["digests"]["output"] if full else None}
     return summary, checks, pm.conclude(checks, GOOD[kind])
@@ -140,7 +159,7 @@ def collect(kind: str, sampler: pm.Sampler, created: datetime, bound: dict, rese
     facts = {"reservation": reservation, "weights": weights, "cap_mib": cap(idle, count), "idle": idle, "runs": [], "samples": [],
              "idle_after": [], "evidence": []}
     if ready(before(facts, count)):
-        facts["runs"], facts["evidence"] = launch(sampler, {**job, "cap_mib": facts["cap_mib"]}, log, heartbeat_s, reserve_s)
+        facts["runs"], facts["evidence"] = launch(sampler, {**job, "cap_mib": facts["cap_mib"], "input_sha256": plan()["input_sha256"]}, log, heartbeat_s, reserve_s)
         facts["samples"], sampler.rows = sampler.rows, []
         facts["idle_after"] = sampler.count(count)
     return build(kind, facts, created, bound)
@@ -159,9 +178,8 @@ def rehearse(fault=None, heartbeat_s: float = 60, used_mib: int = 500, budget_s=
 
 
 def booking(table: Path, env_ref: str) -> dict:
-    seconds = 2 * KINDS["s0-measure"]["idle_count"] + MEASURE_S + AFTER_S
     with table.open(encoding="utf-8-sig", newline="") as handle:
-        return pm.slot(list(csv.DictReader(handle)), datetime.now(timezone.utc), seconds, env_ref)
+        return pm.slot(list(csv.DictReader(handle)), datetime.now(timezone.utc), DURATION_S, env_ref)
 
 
 def measure(args, tell=print) -> dict:
@@ -176,26 +194,56 @@ def measure(args, tell=print) -> dict:
     reservation = booking(args.reservations, bound["env_ref"])  # 读完 12 GB 后，剩余时段可能已经不够
     sampler, created = pm.booked_sampler(reservation, KINDS["s0-measure"]["interval_ms"])
     job = {"kit": "s0", "folder": str(args.folder.resolve()), "out": str(args.out.resolve())}
-    # 预约可能比总时限长，取较短者
-    allowed = 2 * KINDS["s0-measure"]["idle_count"] + MEASURE_S + AFTER_S
-    sampler.budget = min(sampler.budget, allowed)
+    sampler.budget = min(sampler.budget, DURATION_S)  # 预约可能比总时限长，取较短者
     with open(args.out.with_suffix(".log"), "xb") as log:  # 含本机路径，只留在本机
         return collect("s0-measure", sampler, created, bound, reservation, fresh, job, log, STAGE_S, AFTER_S)
 
 
 # ---------- 复算 ----------
 
-def check_evidence(items: list, runs: list) -> None:
+def check_durations(facts: dict, interval_ms: int) -> None:
+    """用父进程的采样时间核对子进程报告的阶段耗时。两边时钟不同，但量的是同一段时间，相差不应超过 SKEW_MS。"""
+    stages = [((run["run"], stage["name"]), (stage["us"] or 0) / 1000, stage["us"] is not None) for run in facts["runs"] for stage in run["stages"]]
+    samples, position = facts["samples"], {place: index for index, (place, _, _) in enumerate(stages)}
+    owners = [position.get((item["run"], item["stage"])) for item in samples]
+    need(all(owner is not None or item["stage"] is None for owner, item in zip(owners, samples)), "采样标注了没有执行的阶段")
+    marked = [owner for owner in owners if owner is not None]
+    need(marked == sorted(marked), "采样所属阶段的先后顺序")
+    if not stages:
+        return
+    begin = facts["idle"][-1]["done_ms"]  # 子进程在空载采样之后启动，在收尾采样之前结束
+    finish = facts["idle_after"][0]["at_ms"] if facts["idle_after"] else (samples[-1]["done_ms"] if samples else begin) + interval_ms
+    # 首尾补上边界，每次采样写成 (开始, 完成)
+    spans = [(begin, begin), *((item["at_ms"], item["done_ms"]) for item in samples), (finish, finish)]
+    widest = max(right[1] - left[0] for left, right in zip(spans, spans[1:]))
+    for index, (_, spent, timed) in enumerate(stages):
+        own = [k for k, owner in enumerate(owners, 1) if owner == index]
+        # 没有采到的阶段一定落在相邻两次采样之间。采到的阶段夹在它前后两次采样之间
+        most = spans[own[-1] + 1][1] - spans[own[0] - 1][0] if own else widest
+        need(spent <= most + SKEW_MS, "阶段耗时超出采样所见的时间")
+        need(not (own and timed) or spent >= spans[own[-1]][1] - spans[own[0]][0] - SKEW_MS, "阶段耗时短于采样所见的时间")
+    for first in range(len(stages)):  # 任意连续几个阶段的合计，也不得超出前后阶段的采样所限定的时间
+        left = max((spans[k][1] for k, owner in enumerate(owners, 1) if owner is not None and owner < first), default=begin)
+        total = 0
+        for last in range(first, len(stages)):
+            total += stages[last][1]
+            right = min((spans[k][0] for k, owner in enumerate(owners, 1) if owner is not None and owner > last), default=finish)
+            need(total <= right - left + SKEW_MS, "多个阶段的合计耗时超出采样所见的时间")
+
+
+def check_evidence(items: list, runs: list, input_sha256: str) -> None:
     need(isinstance(items, list) and len(items) == len(runs), "evidence 件数")
     for item, run in zip(items, runs):
         keys(item, ("run", "digests", "load_us", "effective"), "evidence")
         need(item["run"] == run["run"], "evidence 顺序")
         need(isinstance(item["digests"], dict) and set(item["digests"]) <= set(child.DIGESTS)
              and all(map(digest, item["digests"].values())), "evidence digests")
+        # 摘要不符时子进程不回报摘要，记为 condition 失败，所以出现的摘要必须等于计划值
+        need(item["digests"].get("input", input_sha256) == input_sha256, "输入摘要与计划不同")
         need(isinstance(item["load_us"], dict) and set(item["load_us"]) <= set(child.LOADS)
              and all(map(natural, item["load_us"].values())), "evidence load_us")
         need(item["effective"] is None or isinstance(item["effective"], dict), "evidence effective")
-        spent = {stage["name"]: stage["us"] for stage in run["stages"] if stage["status"] == "done"}
+        spent = {stage["name"]: stage["us"] for stage in run["stages"] if stage["us"] is not None}
         need(all(stage["status"] != "reused" for stage in run["stages"]), "S0 不沿用任何阶段")
         for name, labels in child.FakeKit.LOADS.items():  # 各模型在哪个阶段加载，两种执行方式相同
             if name in spent:
@@ -215,12 +263,16 @@ def check_shape(record: dict) -> None:
     need(facts["cap_mib"] is None or natural(facts["cap_mib"]), "cap_mib")
     need(facts["cap_mib"] == cap(facts["idle"], count), "cap_mib 与空载读数不符")
     need(ready(before(facts, count)) or not (facts["runs"] or facts["samples"] or facts["idle_after"]), "空载不合格却有运行数据")
-    check_evidence(facts["evidence"], facts["runs"])
+    check_evidence(facts["evidence"], facts["runs"], plan()["input_sha256"])
+    if facts["runs"]:
+        check_durations(facts, KINDS[kind]["interval_ms"])
     if kind == "s0-rehearsal":
         need(record["env_ref"] is None and record["pw_sha256"] is None and facts["reservation"] is None and facts["weights"] is None,
              "演练不得绑定真实回执、预约或权重")
         return
     pm.check_binding(record, created)
+    last = max(item["done_ms"] for name in ("idle", "samples", "idle_after") for item in facts[name])
+    need(last <= (DURATION_S + pm.MARGIN_S) * 1000, "采集超过总期限")
     fresh = facts["weights"]
     need(not pw.verify(fresh, record["env_ref"]) and fresh["conclusion"] == "pass", "权重重新核验")
     age = created - moment(fresh["created_at"], "权重核验时间")

@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import gc
 import hashlib
+import io
 import json
 import os
 import sys
@@ -20,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 from packages.B.EXP.worker import guard as strict_guard  # noqa: E402
 from packages.B.PE import env_fingerprint as pe  # noqa: E402
 from packages.B.PM import worker  # noqa: E402
-from packages.B.PM.worker import RUNS, STAGES, STEPS, Blank, Meter, Numeric, say  # noqa: E402
+from packages.B.PM.worker import RUNS, STAGES, STEPS, Blank, Condition, Meter, Numeric, say  # noqa: E402
 
 MIB = 1 << 20
 GPU = pe.PROFILES["windows-gpu"]
@@ -38,6 +39,14 @@ def guard(event, args):
     if event in ("socket.connect", "socket.bind") and isinstance(args[1], tuple) and args[1][0] in ("127.0.0.1", "::1"):
         return
     strict_guard(event, args)
+
+
+def read_input(expected: str) -> bytes:
+    """只读一次。调用方须用返回的字节解码，不得再读文件。摘要不符时不回报摘要，直接失败。"""
+    raw = INPUT.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise Condition()
+    return raw
 
 
 def expected_effective(config: dict, cap_mib: int) -> dict:
@@ -59,7 +68,7 @@ class S0Kit:
         self.np, self.torch, self.tell = numpy, torch, tell
         self.config = json.loads(CONFIG.read_text(encoding="utf-8"))
         self.base, self.out = Path(job["folder"]) / BASE, Path(job["out"])
-        self.device = torch.cuda
+        self.device, self.input_sha256 = torch.cuda, job["input_sha256"]
         if (torch.__version__, torch.cuda.get_device_name(0)) != (GPU["torch"], GPU["gpu_name"]):
             raise RuntimeError("PyTorch 版本或显卡与 PE 期望值不同")
         total = torch.cuda.get_device_properties(0).total_memory
@@ -102,9 +111,9 @@ class S0Kit:
 
     def preprocess(self, run):
         from PIL import Image
-        raw = INPUT.read_bytes()
-        self.digest(run, "input", hashlib.sha256(raw).hexdigest())
-        with Image.open(INPUT) as image:
+        raw = read_input(self.input_sha256)
+        self.digest(run, "input", self.input_sha256)
+        with Image.open(io.BytesIO(raw)) as image:
             self.pixels = self.np.array(image.convert("RGB"))
 
     def text(self, run):
@@ -225,12 +234,13 @@ class S0Kit:
 class FakeKit:
     """同样的阶段和消息，数值是虚构的，不导入 torch，不分配显存。"""
     MIB = {"text": 1600, "encode": 700, "load": 0, "denoise": 3000, "decode": 1900}
-    DIGESTS = {"preprocess": ("input",), "text": ("embeddings", "pooled"), "encode": ("latent",), "load": ("scheduler",),
+    DIGESTS = {"text": ("embeddings", "pooled"), "encode": ("latent",), "load": ("scheduler",),
                "denoise": ("noise", "initial"), "save": ("output",)}
     LOADS = {"text": LOADS[:2], "encode": LOADS[2:3], "load": LOADS[3:4], "decode": LOADS[4:]}
 
     def __init__(self, job, tell=say):
         self.device, self.tell, self.fault = worker.FakeDevice(), tell, job["fault"]
+        self.input_sha256 = job["input_sha256"]
         self.effective = expected_effective(json.loads(CONFIG.read_text(encoding="utf-8")), job["cap_mib"])
 
     def broken(self, run, name):
@@ -244,6 +254,9 @@ class FakeKit:
             self.device.hold(self.MIB.get(name, 0))
             kind = self.broken(run, name)
             worker.trip(kind)
+            if name == "preprocess":  # 与真实执行读同一个文件，做同样的核对，只是不解码
+                read_input("0" * 64 if kind == "input" else self.input_sha256)
+                self.tell("digest", run=run, name="input", value=self.input_sha256)
             for label in self.LOADS.get(name, ()):
                 self.tell("load", run=run, name=label, us=1000)
             for label in self.DIGESTS.get(name, ()):
