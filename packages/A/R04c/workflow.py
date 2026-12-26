@@ -3,7 +3,6 @@ from contextlib import contextmanager
 from io import BytesIO
 import json
 
-from sqlalchemy.exc import SQLAlchemyError
 from PIL import Image, ImageDraw, ImageOps
 
 from packages.A.R02b.compiler import digest, validate
@@ -147,8 +146,9 @@ class Workflow:
             seed = request["settings"][0]["value"]
             return jobs.receive(pid, rid, number, uid("receipt"), png=png,
                                 settings=[dict(name="seed", value=seed, known=True)])
-        except (ValueError, OSError, RuntimeError, TypeError, ProjectError, MemoryError,
-                Image.DecompressionBombError, SQLAlchemyError) as exc:
+        except Exception as exc:
+            # 已核实归属与当前尝试。插件可抛出任意普通异常，回执只写固定错误码和阶段。
+            # 不拦截进程退出、键盘中断等 BaseException。
             # 不再读取输入或写结果。独立事务仍核对项目、尝试号及迟到回执。
             error = _failure(exc, stage)
             failed = Jobs(self.archive.ws).receive(pid, rid, number, uid("receipt"), error=error)
