@@ -62,6 +62,22 @@ def read_scope(workspace, pid, kind):
     return directory(workspace.store.root / pid / kind)
 
 
+def _record(raw, pid, aid):
+    """复核数据库里的资产记录，避免把坏数据当作授权或返回部分内容。"""
+    try:
+        row = json.loads(raw)
+        validate(row, "asset")
+        if row["project_id"] != pid or row["asset_id"] != aid:
+            raise ProjectError("SOURCE_MISMATCH")
+        for name in ("expires_at", "revoked_at"):
+            value = row["rights"][name]
+            if value is not None and datetime.fromisoformat(value).utcoffset() is None:
+                raise ValueError("缺少时区")
+        return row
+    except (TypeError, KeyError, ValueError, OverflowError, RecursionError) as exc:
+        raise ProjectError("STATE_INCONSISTENT") from exc
+
+
 class Archive:
     def __init__(self, workspace, limit=16 * 1024**2, pixels=24000000):
         self.ws, self.limit, self.pixels = workspace, limit, pixels
@@ -115,8 +131,8 @@ class Archive:
     def list(self, pid):
         read_scope(self.ws, pid, "files")
         with self.ws.store.engine.connect() as db:
-            return [json.loads(row) for row in db.exec_driver_sql(
-                "SELECT record FROM assets WHERE project_id=? ORDER BY rowid DESC", (pid,)).scalars()]
+            return [_record(row, pid, aid) for aid, row in db.exec_driver_sql(
+                "SELECT asset_id,record FROM assets WHERE project_id=? ORDER BY rowid DESC", (pid,))]
 
     def _get(self, db, pid, aid):
         if not re.fullmatch("ast_[a-f0-9]{24}", aid):
@@ -125,7 +141,7 @@ class Archive:
                                     (pid, aid)).scalar()
         if not record:
             raise ProjectError("REF_MISSING")
-        return json.loads(record)
+        return _record(record, pid, aid)
 
     def read(self, pid, aid):
         folder = read_scope(self.ws, pid, "files")
