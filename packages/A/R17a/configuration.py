@@ -154,7 +154,9 @@ class Configurations:
                     adapter=item["capability"]["adapter"], capability_id=request["capability_id"])
 
     def load(self, pid, key):
-        self.archive.ws.scope(pid, "tasks")
+        if self.archive.ws.open(pid)["status"] != "active":
+            raise ProjectError("PROJECT_ARCHIVED")
+        # _stored 通过 read_scope 复核项目归属与任务目录。回放无需申请写目录。
         item = self._stored(pid, key)
         req = item["request"]
         brief = req["brief"]
