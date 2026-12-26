@@ -61,3 +61,5 @@ python -B -m packages.A.R16b.demo --workbench $Data --studio-record "$Images/RH-
 - 点「打开校样」在新页核对视图和提示，明确确认后才能生成模拟结果。重复提交、重试、版本与中断处理见 [校样说明](../R17b/STUDIO.md)。打开新页不携带主项目编号，不自动提交。
 - 如已在独立校样副本准备好 R08a 版本表，可再显式加 `--allow-version-save`。默认不启用，不替校样库迁移。未选择校样记录时仍按原工作台方式运行。两个入口共用 8789 回环端口，只能在可信单用户环境使用。
 - Windows 复验使用 CI 虚拟环境运行 `python -B -m packages.A.R16b.studio_entry_check`。脚本使用新建临时库和已安装 Edge，验证两档宽度下新建主项目、进入校样、保存版本及只读重开。另用 `python -B -m pytest -q -p no:cacheprovider packages/A/R16b/test_studio_entry.py` 核对记录范围、撤权、跨库隔离及拒绝异常输入。
+
+在已打开的项目页粘贴本次启动的完整链接时，页面会重新核对校样入口，无需刷新。地址变更后过期的请求不再恢复旧入口。若启动时提示核对迁移版本，请先确认主目录没有误选另一套校样库。不要删除数据库或更改版本表。

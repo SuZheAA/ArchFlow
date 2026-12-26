@@ -168,3 +168,28 @@ def test_version_opt_in_requires_prepared_database(tmp_path):
                 assert saved.status_code in (404, 405)
     asyncio.run(run(False))
     asyncio.run(run(True))
+
+
+
+def test_mistaken_studio_as_workbench(tmp_path, monkeypatch, capsys):
+    # 两套独立的校样库。模拟前端构建，实际进入迁移检查。
+    other = tmp_path / "other" / "isolated"
+    flow, _ = project(other)
+    flow.archive.ws.store.engine.dispose()
+    chosen, _, _, _, record = fixture(tmp_path / "pick")
+    chosen.archive.ws.store.engine.dispose()
+    libraries = [other / "archflow.db", record.parent / "isolated" / "archflow.db"]
+    before = [f.read_bytes() for f in libraries]
+    (tmp_path / "engineering/ci/node_modules").mkdir(parents=True)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "runtime"))
+    monkeypatch.setattr(demo.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(demo.uvicorn, "run", lambda *a, **k: pytest.fail("不得启动"))
+    monkeypatch.setattr(sys, "argv", ["demo", str(other), "--workbench", "--studio-record",
+                                      str(record), "--allow-simulated-write"])
+    with pytest.raises(SystemExit) as err:
+        demo.main()
+    captured = capsys.readouterr()
+    assert err.value.code == 2 and "迁移版本" in captured.err
+    assert str(tmp_path) not in captured.err and "Traceback" not in captured.err
+    assert "http://" not in captured.out
+    assert [f.read_bytes() for f in libraries] == before
