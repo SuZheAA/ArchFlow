@@ -7,6 +7,7 @@ from secrets import token_urlsafe
 from threading import Lock
 
 from fastapi import Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
@@ -32,6 +33,11 @@ def studio(flow, pid, keys, port, token):
     panels = []
     app = application(panels, port, token)
     serial = Lock()
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(request, exc):
+        # 默认错误体会回显输入，NaN 和无穷大还会导致响应序列化失败。
+        return Response(status_code=422)
 
     @app.exception_handler(sqlite3.DatabaseError)
     @app.exception_handler(SQLAlchemyError)
@@ -88,8 +94,12 @@ def studio(flow, pid, keys, port, token):
             slot = next((i for i, p in enumerate(panels) if p.rid == rid), len(panels))
             if slot == len(panels):
                 panels.append(panel)
-            return dict(slot=slot, run=rid, created=created, configuration=key,
-                        status=state["attempts"][-1]["status"], simulated=True)
+            current = state["attempts"][-1]
+            result = dict(slot=slot, run=rid, created=created, configuration=key,
+                          status=current["status"], simulated=True)
+            if current["status"] == "running":
+                result.update(project=pid, attempt=current["number"])
+            return result
 
     @app.get("/studio")
     def page():

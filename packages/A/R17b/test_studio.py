@@ -65,6 +65,51 @@ def test_run_reopen_and_revoke(tmp_path, kind):
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity", "1e999"])
+def test_nonfinite_is_rejected_without_echo(tmp_path, number):
+    flow, pid, _, key, app = case(tmp_path)
+
+    async def check():
+        async with client(app) as c:
+            c.headers.update(AUTH)
+            raw = '{"source":0,"seed":' + number + ',"configuration":"' + key + '","confirmed":true}'
+            resp = await c.post("/api/studio/submit", content=raw, headers={"Content-Type": "application/json"})
+            assert resp.status_code == 422 and not resp.content
+            assert resp.headers["cache-control"] == "no-store"
+            assert not Jobs(flow.archive.ws).list(pid)
+    asyncio.run(check())
+
+
+def test_existing_running_snapshot_identifies_exact_attempt(tmp_path):
+    from packages.A.R04c.recover import confirm
+
+    flow, pid, _, key, app = case(tmp_path)
+    item, created = flow.submit(pid, key, "studio-" + key)
+    rid = item["run"]["run_id"]
+    assert created
+
+    async def check():
+        async with client(app) as c:
+            c.headers.update(AUTH)
+            async def current():
+                return (await c.post("/api/studio/submit", json=body(key, 42))).json()
+            first = await current()
+            assert first["status"] == "running" and not first["created"]
+            assert first["run"] == rid and first["configuration"] == key
+            assert first["project"] == pid and first["attempt"] == 1
+            confirm(flow, pid, key, rid, 1)
+            failed = await current()
+            assert failed["status"] == "failed" and "project" not in failed
+            flow.retry(pid, key, rid, 1)
+            again = await current()
+            assert again == dict(first, attempt=2)
+            flow.execute(pid, key, rid, 2)
+            done = await current()
+            assert done["status"] == "succeeded" and "project" not in done
+            assert len(Jobs(flow.archive.ws).list(pid)) == 1
+    asyncio.run(check())
+
+
 def test_reject_unbound_and_unconfirmed(tmp_path):
     flow, pid, _, key, app = case(tmp_path)
 

@@ -28,8 +28,13 @@
 <label>随机种子 <input id="seed" required type="number" min="0" max="4294967295" step="1" disabled></label>
 <label><input id="confirm" type="checkbox" required disabled> 已核对原图、提示与种子，允许在本机写入模拟任务</label>
 <button type="submit" id="submit" disabled>制作校样</button>
-<small>同一配置重复提交会打开已有任务。失败后可在结果页查看原因并重试。</small>
+<small>同一配置重复提交会打开已有任务。失败后可在结果页查看原因，仅允许重试标记为可重试的任务。</small>
 <p role="status" id="note"></p>
+<details id="recovery" hidden>
+<summary>核对运行记录</summary>
+<p>运行中不代表已中断。先确认执行器已退出、没有进程写回并备份项目库。状态不明请勿操作。</p>
+<code id="ids"></code>
+</details>
 <a id="open" hidden>查看原图与校样</a>
 </form>
 </section>
