@@ -155,7 +155,8 @@ def test_cross_project_stale_key_and_changed_bytes(tmp_path):
 
 
 @pytest.mark.parametrize("case", ["RH-P", "SU-O"])
-def test_repaired_normalized_input_needs_explicit_retry(tmp_path, case):
+@pytest.mark.parametrize("stage", ["load", "store"])
+def test_repaired_normalized_input_needs_explicit_retry(tmp_path, monkeypatch, case, stage):
     flow, pid = project(tmp_path)
     view, brief, key = ready(flow, pid, case)
     record, created = flow.submit(pid, key, "same")
@@ -163,14 +164,28 @@ def test_repaired_normalized_input_needs_explicit_retry(tmp_path, case):
     assert created
     path = flow.archive.ws.scope(pid, "files") / view["normalization"]["asset_id"]
     intact = path.read_bytes()
-    path.write_bytes(intact[:-1] + bytes([intact[-1] ^ 1]))
-    with pytest.raises(ProjectError, match="DIGEST_MISMATCH"):
-        flow.execute(pid, key, rid, 1)
+    broken = intact[:-1] + bytes([intact[-1] ^ 1])
+    original = w.simulate
+    before = set(path.parent.iterdir())
+
+    def changed_during_computation(data, request):
+        png = original(data, request)
+        path.write_bytes(broken)
+        return png
+
+    with monkeypatch.context() as patch:
+        if stage == "load":
+            path.write_bytes(broken)
+        else:
+            patch.setattr(w, "simulate", changed_during_computation)
+        with pytest.raises(ProjectError, match="DIGEST_MISMATCH"):
+            flow.execute(pid, key, rid, 1)
+    assert set(path.parent.iterdir()) == before
     jobs = w.Jobs(flow.archive.ws)
     failed = jobs.read(pid, rid)
     first = failed["run"]["attempts"][0]
     error = first["error"]
-    assert error["code"] == "DIGEST_MISMATCH" and error["stage"] == "load"
+    assert error["code"] == "DIGEST_MISMATCH" and error["stage"] == stage
     assert error["retryable"] and failed["output"] is None
     with pytest.raises(ProjectError, match="DIGEST_MISMATCH"):
         flow.retry(pid, key, rid, 1)
@@ -187,11 +202,15 @@ def test_repaired_normalized_input_needs_explicit_retry(tmp_path, case):
     result = reopened.execute(pid, key, rid, 2)
     assert len(jobs.list(pid)) == 1
     assert result["run"]["attempts"][0] == first
+    late = reopened._bound(pid, key).receive(pid, rid, 1, "late-after-repair", png=b"invalid")
+    assert late["result"] == result["result"] and late["output"] == result["output"]
+    assert late["run"]["effective_attempt_no"] == 2
+    assert late["run"]["attempts"][0]["late_receipt_ids"] == ["late-after-repair"]
     assert result["run"]["effective_attempt_no"] == 2
     assert not check_if(reopened, pid, brief, view, result)
 
 
-@pytest.mark.parametrize("damage", ["original", "registry", "revoked", "inference"])
+@pytest.mark.parametrize("damage", ["original", "original_during_compute", "registry", "revoked", "inference"])
 def test_standard_repair_does_not_override_other_failures(tmp_path, monkeypatch, damage):
     flow, pid = project(tmp_path)
     view, _, key = ready(flow, pid, "RH-P")
@@ -206,15 +225,25 @@ def test_standard_repair_does_not_override_other_failures(tmp_path, monkeypatch,
             raise ProjectError("DIGEST_MISMATCH")
         monkeypatch.setattr(w, "simulate", fail)
     else:
-        aid = view["asset_id"] if damage == "original" else view["normalization"]["asset_id"]
+        aid = view["normalization"]["asset_id"] if damage == "revoked" else view["asset_id"]
         path = flow.archive.ws.scope(pid, "files") / aid
         intact = path.read_bytes()
-        path.write_bytes(b"damaged")
+        if damage == "original_during_compute":
+            original = w.simulate
+
+            def corrupt_original(data, request):
+                png = original(data, request)
+                path.write_bytes(b"damaged")
+                return png
+
+            monkeypatch.setattr(w, "simulate", corrupt_original)
+        else:
+            path.write_bytes(b"damaged")
     with pytest.raises(ProjectError, match="DIGEST_MISMATCH"):
         flow.execute(pid, key, rid, 1)
     jobs = w.Jobs(flow.archive.ws)
     failed = jobs.read(pid, rid)
-    if damage in ("original", "revoked"):
+    if damage in ("original", "original_during_compute", "revoked"):
         path.write_bytes(intact)
     if damage == "revoked":
         flow.archive.revoke(pid, view["asset_id"])

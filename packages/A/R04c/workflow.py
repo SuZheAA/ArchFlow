@@ -151,7 +151,7 @@ class Workflow:
             # 不拦截进程退出、键盘中断等 BaseException。
             # 不再读取输入或写结果。独立事务仍核对项目、尝试号及迟到回执。
             error = _failure(exc, stage)
-            if (stage == "load" and isinstance(exc, AssetDigestMismatch)
+            if (stage in ("load", "store") and isinstance(exc, AssetDigestMismatch)
                     and exc.asset_id == request["input_asset_id"]):
                 # 只允许请求新的尝试。retry 在写锁内按原配置重新核查文件与授权。
                 error["retryable"] = True
