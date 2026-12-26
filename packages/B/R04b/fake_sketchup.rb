@@ -1,5 +1,5 @@
 # SketchUp 替身，仅供 test_export_sketchup.py 使用。按官方文档的签名手写，不能代替真实宿主。
-# 参数：导出文件夹 图片文件夹 逻辑像素倍率（0 表示 2025 以前的版本） 已有物件数 视口宽 视口高 模型路径（可省略）
+# 参数：导出文件夹 图片文件夹 逻辑像素倍率（0 表示 2025 以前的版本） 已有物件数 视口宽 视口高 模型路径（空为未保存） 第二次运行的文件夹（可省略）
 OUT, IMAGES, SCALE, EXISTING = ARGV[0], ARGV[1], ARGV[2].to_f, ARGV[3].to_i
 W, H = ARGV[4].to_i, ARGV[5].to_i
 Vec = Struct.new(:x, :y, :z)
@@ -71,11 +71,25 @@ module Sketchup
 
   class Model
     def entities; @entities ||= Entities.new; end
-    def path; ARGV[6].to_s; end
+    def path; @path ||= ARGV[6].to_s; end
     def active_view; @view ||= View.new; end
     def start_operation(*) = true
     def commit_operation = true
-    def save_copy(path) = File.binwrite(path, 'model').positive?
+
+    # 保存后当前模型改为指向新文件。不给路径时只能存回原处
+    def save(path = '')
+      raise ArgumentError, 'Model must be saved' if path.empty? && self.path.empty?
+
+      @path = path unless path.empty?
+      File.binwrite(@path, 'model').positive?
+    end
+
+    # 报错文字取自 A 线在 27.0.300 的实测
+    def save_copy(path)
+      raise ArgumentError, 'Model must be saved before copying.' if self.path.empty?
+
+      File.binwrite(path, 'model').positive?
+    end
   end
 
   def self.active_model; @model ||= Model.new; end
@@ -84,3 +98,6 @@ end
 
 load File.join(__dir__, 'export_sketchup.rb')
 ArchFlowExport.run(OUT)
+raise '当前模型没有指向 house.skp' unless Sketchup.active_model.path == File.join(OUT, 'house.skp')
+
+ArchFlowExport.run(ARGV[7]) if ARGV[7]

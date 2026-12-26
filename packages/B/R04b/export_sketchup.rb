@@ -1,6 +1,6 @@
 # 在 SketchUp 中生成自制住宅，导出透视和平行两张场景图及说明。
 # 只能在空白模型里运行，步骤见 Export.md。需要 SketchUp 2017 以上。
-# 尚未在真实 SketchUp 中运行过。
+# 尚未在真实 SketchUp 中完整跑通，见 Export.md。
 require 'digest'
 require 'json'
 
@@ -68,7 +68,9 @@ module ArchFlowExport
 
     build(model)
     path = File.join(folder, 'house.skp')
-    raise '模型没有保存成功' unless model.save_copy(path)
+    # 未保存过的模型不能用 save_copy（27.0.300 报 ArgumentError）。
+    # 前面已确认是新模型、空文件夹，所以 save 不会覆盖别的文件。之后当前模型就是 house.skp
+    raise '模型没有保存成功' unless model.save(path) && File.file?(path)
 
     model_sha256 = Digest::SHA256.file(path).hexdigest
     batch = Time.now.utc.strftime('SU-%Y%m%dT%H%M%SZ')
