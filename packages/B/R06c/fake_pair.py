@@ -25,7 +25,11 @@ class Objects:
         self.Count = 0
 
     def __iter__(self):
-        return (NS(Id=i, Geometry=g) for i, g in enumerate(self.doc.shapes) if i not in self.gone)
+        """默认遍历略过隐藏物件，用字符串表示。"""
+        return self.GetObjectList(NS(HiddenObjects=False))
+
+    def GetObjectList(self, settings):
+        return (NS(Id=i, Geometry=g) for i, g in enumerate(self.doc.shapes) if i not in self.gone and (settings.HiddenObjects or g != "隐藏"))
 
     def FindId(self, i):
         return NS(Geometry=self.doc.shapes[i])
@@ -36,12 +40,12 @@ class Objects:
         return not self.stuck
 
 
-def install(monkeypatch, size=(1410, 744), objects=0, wireframe=False, stuck=False, before_shot=lambda n, viewport, doc: None, **host):
+def install(monkeypatch, size=(1410, 744), objects=(), wireframe=False, stuck=False, before_shot=lambda n, viewport, doc: None, **host):
     """before_shot(第几张, 视口, 文档) 在每次截图前执行，用来制造宿主侧的错误。其余参数交给 fake_gh。"""
     doc = fake_gh.install(monkeypatch, **host)
     rhino = sys.modules["Rhino"]
     viewport, shots = Viewport(size), []
-    doc.shapes += [None] * objects
+    doc.shapes += objects
     doc.Objects = Objects(doc, stuck)
 
     class Info:
@@ -80,6 +84,7 @@ def install(monkeypatch, size=(1410, 744), objects=0, wireframe=False, stuck=Fal
     doc.Views, doc.Write3dmFile = NS(ActiveView=NS(ActiveViewport=viewport, Redraw=lambda: None)), save
     rhino.RhinoApp.Wait = lambda: None
     rhino.Geometry = NS(Point3d=lambda *p: vec(p), Vector3d=lambda *p: vec(p))
+    rhino.DocObjects.ObjectEnumeratorSettings = NS
     rhino.FileIO, rhino.DocObjects.ViewportInfo = NS(FileWriteOptions=lambda: None), Info
     rhino.Display = NS(ViewCapture=Capture, DisplayModeDescription=NS(FindByName=lambda n: n))
     drawing = sys.modules["System.Drawing"]

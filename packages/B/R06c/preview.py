@@ -21,6 +21,8 @@ PACKAGES = Path(__file__).parents[1]
 SCRIPTS = ("R06b/gh_host.py", "R04a/export_rhino.py", "R06c/export_pair.py")
 CONTRAST = 8  # 面与背景的最小颜色差，低于它就提示疑似线框。只是提示线，不是验收标准
 MALFORMED = (KeyError, TypeError, ValueError, AttributeError, IndexError)
+RESULT = "result"  # 产出只写在这个子文件夹
+PRODUCTS = {"report.json", "index.json", "records.json", *(f"{r}.normalized.png" for r in export_pair.RUNS)}
 NOTE = "只核对文件与数值，不代表真实宿主验收"
 
 
@@ -154,8 +156,8 @@ def inspect(folder, ledger, project_id, origin="host"):
     """核对整批。返回（报告，索引，IF 记录，归一图）。索引只收证据完整的图。"""
     folder = Path(folder)
     request, readback, measured = (v.read(folder / f"{n}.json") for n in ("request", "readback", "measured"))
-    if (request["format"], readback["format"], ledger["format"]) != (
-            "archflow-pair-request/1", "archflow-pair-readback/1", "archflow-pair-registration/1") or len(request["runs"]) != 2:
+    export_pair.check_request(request)
+    if (readback["format"], ledger["format"]) != ("archflow-pair-readback/1", "archflow-pair-registration/1"):
         raise ValueError("格式版本不符")
     digests, runs, batch = digests_of(folder), request["runs"], readback["export_batch"]
     now = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
@@ -242,6 +244,34 @@ def trace(folder, ledger, image, project_id, origin="host"):
                    "pending": report["pending"] + row["pending"]}
 
 
+# ---- 产出 ----
+
+def save(folder, products):
+    """写入 result 子文件夹。其中只要有一个文件不是上次核对写的，或写后被改过，就什么都不动。返回拒绝原因或 None。"""
+    target = Path(folder) / RESULT
+    listed = {}
+    if target.is_symlink() or target.exists() and not target.is_dir():
+        return f"{RESULT} 不是普通文件夹，没有写入"
+    if target.exists():
+        found = {p.name: p for p in target.iterdir()}
+        try:
+            listed = v.read(found["manifest.json"])["files"] if found else {}
+            known = found.keys() - {"manifest.json"}
+            ours = known == listed.keys() <= PRODUCTS and all(
+                found[n].is_file() and not found[n].is_symlink() and digest(found[n]) == listed[n] for n in known)
+        except (KeyError, TypeError, ValueError, AttributeError, OSError):
+            ours = False
+        if not ours:
+            return f"{RESULT} 中有来源不明或改动过的文件，没有写入。请移走后重跑"
+    target.mkdir(exist_ok=True)
+    for name in listed:
+        (target / name).unlink()
+    for name, data in products.items():
+        (target / name).write_bytes(data)
+    v.write(target / "manifest.json", {"files": {name: sha256(data).hexdigest() for name, data in products.items()}})
+    return None
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="固定相机双变体导图的准备、核对与反查")
     ap.add_argument("action", choices=("prepare", "check", "trace"))
@@ -272,14 +302,14 @@ def main(argv=None):
     except (common.Refused, *MALFORMED) as exc:
         report, index, records, images = {"status": "rejected", "note": NOTE, "errors": [refused(exc)]}, [], [], {}
     if args.action == "check":
-        for old in args.folder.glob("*.normalized.png"):
-            old.unlink()
-        for label, png in images.items():
-            (args.folder / f"{label}.normalized.png").write_bytes(png)
-        for name, data in (("report", report), ("index", index), ("records", records)):
-            v.write(args.folder / f"{name}.json", data)
+        products = {f"{n}.json": (json.dumps(d, ensure_ascii=False, indent=1) + "\n").encode()
+                    for n, d in (("report", report), ("index", index), ("records", records))}
+        products.update({f"{label}.normalized.png": png for label, png in images.items()})
+        refusal = save(args.folder, products)
+        if refusal:
+            report["not_written"] = refusal
     print(json.dumps(report, ensure_ascii=False, indent=1))
-    return 0 if report["status"] == "complete" else 1
+    return 0 if report["status"] == "complete" and "not_written" not in report else 1
 
 
 if __name__ == "__main__":

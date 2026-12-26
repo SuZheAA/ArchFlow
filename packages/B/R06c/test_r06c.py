@@ -71,7 +71,7 @@ def run(action, folder, ledger, *more):
 
 def check(folder, ledger):
     code = run("check", folder, ledger)
-    return code, v.read(folder / "report.json"), v.read(folder / "index.json")
+    return code, v.read(folder / "result/report.json"), v.read(folder / "result/index.json")
 
 
 def found(report):
@@ -101,7 +101,7 @@ def test_records_satisfy_the_contract(batch):
     checker = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(checker)
     check(*batch)
-    records = v.read(batch[0] / "records.json")
+    records = v.read(batch[0] / "result/records.json")
     project = {**next(r for r in v.read(ROOT / "contracts/v1/examples/valid.json")["records"] if r["contract"] == "project"),
                "project_id": "prj_r06csample01"}
     assert sorted(r["contract"] for r in records) == ["asset"] * 4 + ["source_view"] * 2 + ["variant"] * 2
@@ -111,9 +111,9 @@ def test_records_satisfy_the_contract(batch):
 def test_trace_goes_by_content_not_by_name(batch, tmp_path, capsys):
     folder, ledger = batch
     check(folder, ledger)
-    (folder / "index.json").write_text("[]", "utf-8")  # 反查不依赖旧索引
+    (folder / "result/index.json").write_text("[]", "utf-8")  # 反查不依赖旧索引
     renamed = tmp_path / "随便改名.png"
-    for source in ("R01.png", "R01.normalized.png"):
+    for source in ("R01.png", "result/R01.normalized.png"):
         shutil.copy(folder / source, renamed)
         capsys.readouterr()
         assert run("trace", folder, ledger, renamed) == 0
@@ -188,7 +188,7 @@ def test_wireframe_waits_for_a_person(monkeypatch, r06b, tmp_path):
     assert all(r["shaded"] is False and r["pending"] == ["图面疑似线框而非着色，待人工查看"] for r in report["views"])
 
 
-@pytest.mark.parametrize("host, text", [({"objects": 1}, "空白"), ({"size": (900, 1600)}, "横向"), ({"locked_lens": True}, "镜头")])
+@pytest.mark.parametrize("host, text", [({"objects": ["外来"]}, "空白"), ({"objects": ["隐藏"]}, "空白"), ({"size": (900, 1600)}, "横向"), ({"locked_lens": True}, "镜头")])
 def test_refuses_before_solving(monkeypatch, r06b, tmp_path, host, text):
     if host.pop("locked_lens", None):
         monkeypatch.setattr(fake_pair.Viewport, "Camera35mmLensLength", property(lambda s: 50.0, lambda s, x: setattr(s, "half_height", 24.0)))
@@ -310,21 +310,101 @@ def test_broken_files_are_reported(batch, name, data):
     folder, ledger = batch
     (folder / name).write_bytes(data)
     assert run("check", folder, ledger) == 1
-    assert v.read(folder / "report.json")["status"] == "rejected"
+    assert v.read(folder / "result/report.json")["status"] == "rejected"
 
 
 def test_outputs_of_an_earlier_check_do_not_linger(batch):
     folder, ledger = batch
-    assert check(folder, ledger)[0] == 0 and (folder / "R01.normalized.png").exists()
+    assert check(folder, ledger)[0] == 0 and (folder / "result/R01.normalized.png").exists()
     (folder / "R01.png").unlink()
     check(folder, ledger)
-    assert not (folder / "R01.normalized.png").exists() and (folder / "R00.normalized.png").exists()
+    assert not (folder / "result/R01.normalized.png").exists() and (folder / "result/R00.normalized.png").exists()
 
 
 def test_synthetic_run_is_not_accepted_as_host_evidence(batch):
     folder, ledger = batch
     assert preview.main(["check", str(folder), str(ledger)]) == 1
-    assert found(v.read(folder / "report.json")) == [("SOURCE_MISMATCH", "/origin")] * 2
+    assert found(v.read(folder / "result/report.json")) == [("SOURCE_MISMATCH", "/origin")] * 2
+
+
+# ---- 不碰来源不明的东西 ----
+
+def tree(folder):
+    return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("ledger_present", [True, False])
+def test_check_writes_only_in_its_own_folder(batch, ledger_present):
+    folder, ledger = batch
+    for name in ("outside.normalized.png", "R00.normalized.png", "report.json", "index.json", "records.json"):
+        (folder / name).write_bytes(b"mine")
+    if not ledger_present:
+        ledger.unlink()
+    before = tree(folder)
+    for _ in range(2):  # 第二次会替换自己上次的产出
+        assert run("check", folder, ledger) == (0 if ledger_present else 1)
+    after = tree(folder)
+    assert {k: after[k] for k in before} == before and all(Path(k).parts[0] == "result" for k in after.keys() - before.keys())
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: (d / "outside.normalized.png").write_bytes(b"mine"), lambda d: (d / "report.json").write_bytes(b"mine"),
+    lambda d: (d / "manifest.json").unlink(), lambda d: (d / "manifest.json").write_bytes(b"[]"),
+    lambda d: v.write(d / "manifest.json", {"files": {"../R00.png": "0"}}), lambda d: (d / "子文件夹").mkdir(),
+])
+def test_unknown_files_among_the_products_are_kept(batch, capsys, change):
+    folder, ledger = batch
+    assert run("check", folder, ledger) == 0
+    change(folder / "result")
+    before = tree(folder)
+    capsys.readouterr()
+    assert run("check", folder, ledger) == 1
+    assert tree(folder) == before and "没有写入" in json.loads(capsys.readouterr().out)["not_written"]
+
+
+@pytest.mark.parametrize("shot", [0, 1])
+@pytest.mark.parametrize("what", ["外来", "隐藏"])
+def test_foreign_object_is_kept_and_stops_the_export(monkeypatch, r06b, tmp_path, shot, what):
+    docs = []
+
+    def add(n, viewport, doc):
+        if n == shot:
+            docs.append((doc, len(doc.shapes), set(doc.Objects.gone)))
+            doc.shapes.append(what)
+    with pytest.raises(RuntimeError, match="没有删除任何物件"):
+        export(monkeypatch, r06b, tmp_path, before_shot=add)
+    (doc, added, gone), = docs  # 之后没有再截图
+    assert added not in doc.Objects.gone and doc.Objects.gone == gone
+    assert not (tmp_path / "导出" / "readback.json").exists()
+
+
+def test_object_added_while_solving_is_kept(monkeypatch, r06b, tmp_path):
+    docs = []
+
+    def add(gdoc):
+        docs[0].shapes.append("外来")
+    install = fake_pair.install
+    monkeypatch.setattr(fake_pair, "install", lambda *a, **k: docs.append(install(*a, **k)))
+    with pytest.raises(RuntimeError, match="没有删除任何物件"):
+        export(monkeypatch, r06b, tmp_path, tweak=add)
+    assert docs[0].shapes == ["外来"] and not docs[0].Objects.gone
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: d["runs"][0].update(run="other"), lambda d: d["runs"][1].update(run="../R01"), lambda d: d["runs"].reverse(),
+    lambda d: d["runs"].append(d["runs"][1]), lambda d: d["runs"].pop(), lambda d: d["runs"][1].update(run="R00"),
+    lambda d: d["runs"][0].update(definition="../other.ghx"), lambda d: d["runs"][0].update(bake=False), lambda d: d.update(format="x"),
+    lambda d: d.update(definition_sha256="0" * 64), lambda d: d.update(runs=None), lambda d: d.pop("component_guids"),
+])
+def test_unexpected_request_stops_before_anything_happens(monkeypatch, r06b, tmp_path, change):
+    folder = tmp_path / "导出"
+    preview.prepare(folder, r06b, "synthetic")
+    edit(folder / "request.json", change)
+    before = tree(tmp_path)
+    doc = fake_pair.install(monkeypatch)
+    with pytest.raises((ValueError, RuntimeError)):
+        export_pair.run(str(folder))
+    assert tree(tmp_path) == before and doc.shapes == [] and doc.layers == []
 
 
 # ---- 准备 ----
