@@ -12,9 +12,12 @@ import math
 from pathlib import Path
 
 from packages.B.R06a import morph_params as mp
+from packages.B.R06b import gh_host
 
 SPEC = json.loads(Path(__file__).with_name("spec.json").read_text("utf-8"))
 X, Y, H, N = (s["name"] for s in SPEC)
+SCRIPT = Path(gh_host.__file__)
+MISSING = [f"{nick}：{name}" for nick, name, _, _ in gh_host.COMPONENTS if nick == gh_host.BROKEN]  # 缺件试验应当缺的组件
 TOL = 0.001  # 毫米，暂定，待真实宿主实测
 BASE = {X: [3600, 3600, 4200], Y: [4500, 5100], H: 3000, N: 2}
 # 编号与 W710-Prep 的 gh-solve.csv 一致，每次只相对 G0 改一项，最后改回 G0
@@ -118,18 +121,48 @@ def compare(base, other):
     return None, changed
 
 
+def evidence(run, record, digests, origin):
+    """这一行记录是否可信，与求解成败无关，因此预期失败的行也要核对。返回第一个问题或 None。"""
+    if record["origin"] != origin:
+        return fail("SOURCE_MISMATCH", "/origin", "记录来源不符")
+    if record["definition"] != run["definition"] or run["definition"] not in digests:
+        return fail("SOURCE_MISMATCH", "/definition", "定义名称与请求不同，或文件不存在")
+    seen = record["definition_sha256"]
+    if not seen["before"] == seen["after"] == digests[run["definition"]]:
+        return fail("DIGEST_MISMATCH", "/definition_sha256", "运行前、运行后与此刻的定义文件不全相同")
+    if run["expect"] == "COMPONENT_MISSING" and record["missing_components"] != MISSING:
+        return fail("HOST_FAILED", "/missing_components", "缺件试验缺的不是预期的组件")
+    if record["missing_components"] or record["solver_enabled"] is not True:
+        for f in ("state", "inputs", "geometry", "baked"):
+            if record[f] is not None:
+                return fail("HOST_FAILED", f"/{f}", "没有求解，却留有求解结果")
+    return None
+
+
+def script_source(recorded):
+    """运行的脚本是否就是本检出中的那一份。换行符不同视为相同。"""
+    if recorded is None:
+        return "unknown"
+    text = SCRIPT.read_bytes().replace(b"\r\n", b"\n")
+    return "same" if recorded in {sha256(t).hexdigest() for t in (text, text.replace(b"\n", b"\r\n"))} else "different"
+
+
 def variant_error(error):
     """把读回记录中的位置换成 Variant 记录中的位置，没有对应字段的留空。"""
     if error is None:
         return None
-    field = {"/missing_components": "/definition/components", "/definition_sha256": "/definition/sha256"}.get(error["field"])
+    field = {"/missing_components": "/definition/components", "/definition_sha256": "/definition/sha256",
+             "/definition": "/definition/name"}.get(error["field"])
     if error["field"].startswith("/inputs/"):
         field = f"/parameters/{[s['name'] for s in SPEC].index(error['field'][8:])}/value"
     return {**error, "field": field, "message": f"{error['message']}（{error['field']}）"}
 
 
-def review(request, readback, digests, project_id):
-    """核对整批，返回（报告，Variant 数组）。digests 是文件夹中各文件此刻的摘要。"""
+def review(request, readback, digests, project_id, origin="host"):
+    """核对整批，返回（报告，Variant 数组）。digests 是文件夹中各文件此刻的摘要。
+
+    origin 只在自测时改为 synthetic。替身跑出的记录默认不能当作宿主证据。
+    """
     problems, rows, variants = [], [], []
     if readback["request_sha256"] != digests.get("request.json"):
         problems.append("读回对应的不是这份请求")
@@ -143,9 +176,8 @@ def review(request, readback, digests, project_id):
     batch, current = digests["readback.json"], None
     base, base_values, base_ok = readback["runs"][0], request["runs"][0]["values"], False
     for run, record in zip(request["runs"], readback["runs"]):
-        params, error = parameters(run["values"]), judge(record, run["values"])
-        if error is None and record["definition_sha256"]["before"] != digests.get(run["definition"]):
-            error = fail("DIGEST_MISMATCH", "/definition_sha256", "定义文件与运行时不同")
+        params = parameters(run["values"])
+        error = evidence(run, record, digests, origin) or judge(record, run["values"])
         if error is None and run["bake"] and record["baked"] is None:
             error = fail("HOST_FAILED", "/baked", "缺少烘焙读回")
         variant_id = "var_" + sha256(f"{batch}/{run['run']}".encode()).hexdigest()[:16]
@@ -177,7 +209,7 @@ def review(request, readback, digests, project_id):
                       "solved_at": record["recorded_at"] if error is None else None},
             "created_at": record["recorded_at"]})
     status = "as_expected" if all(r["ok"] for r in rows) else "not_as_expected"
-    return {"status": status, "problems": [], "rhino_version": readback["rhino_version"],
+    return {"status": status, "problems": [], "origin": origin, "script": script_source(readback["script_sha256"]), "rhino_version": readback["rhino_version"],
             "grasshopper_version": readback["grasshopper_version"], "runs": rows}, variants
 
 
@@ -194,6 +226,7 @@ def main(argv=None):
     ap.add_argument("action", choices=("prepare", "check"))
     ap.add_argument("folder", type=Path)
     ap.add_argument("--project", default="prj_r06bsample01", help="写入 Variant 的项目编号")
+    ap.add_argument("--synthetic", action="store_true", help="仅供自测，核对替身跑出的记录")
     args = ap.parse_args(argv)
     if args.action == "prepare":
         args.folder.mkdir(parents=True, exist_ok=True)
@@ -202,7 +235,8 @@ def main(argv=None):
         write(args.folder / "request.json", make_request([(label, {**BASE, **change}) for label, change in CASES]))
         return 0
     digests = {p.name: sha256(p.read_bytes()).hexdigest() for p in args.folder.iterdir() if p.is_file()}
-    report, variants = review(read(args.folder / "request.json"), read(args.folder / "readback.json"), digests, args.project)
+    report, variants = review(read(args.folder / "request.json"), read(args.folder / "readback.json"), digests, args.project,
+                              "synthetic" if args.synthetic else "host")
     write(args.folder / "report.json", report)
     write(args.folder / "variants.json", variants)
     print(json.dumps(report, ensure_ascii=False, indent=1))

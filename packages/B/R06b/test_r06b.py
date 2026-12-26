@@ -21,12 +21,24 @@ SOLVE, READBACK = table("gh-solve.csv"), table("gh-readback.csv")
 VALUES = {k: json.loads(r["values_json"]) for k, r in SOLVE.items()}
 
 
+def edit(folder, change):
+    data = v.read(folder / "readback.json")
+    change(data["runs"])
+    v.write(folder / "readback.json", data)
+
+
+def recheck(folder):
+    return v.main(["check", str(folder), "--synthetic"])
+
+
 def go(monkeypatch, folder, **host):
     """走完 prepare、宿主脚本、check，返回（退出码，报告，Variant 数组，烘焙图层）。"""
     assert v.main(["prepare", str(folder)]) == 0
     doc = fake_gh.install(monkeypatch, **host)
     gh_host.run(str(folder))
-    code = v.main(["check", str(folder)])
+    # 脚本固定写 host，替身跑出的记录在这里改标，免得混作宿主证据
+    edit(folder, lambda runs: [r.update(origin="synthetic") for r in runs])
+    code = recheck(folder)
     return code, v.read(folder / "report.json"), v.read(folder / "variants.json"), doc.layers
 
 
@@ -175,11 +187,13 @@ def test_occupied_document_or_folder_is_refused(monkeypatch, tmp_path):
 
 # ---- 收回文件后的核对 ----
 
-@pytest.mark.parametrize("name, status", [("definition.ghx", "not_as_expected"), ("request.json", "rejected")])
+@pytest.mark.parametrize("name, status", [
+    ("definition.ghx", "not_as_expected"), ("missing.ghx", "not_as_expected"), ("request.json", "rejected"),
+])
 def test_files_changed_after_the_run_are_caught(monkeypatch, tmp_path, name, status):
     go(monkeypatch, tmp_path)
     (tmp_path / name).write_bytes((tmp_path / name).read_bytes() + b" ")
-    assert v.main(["check", str(tmp_path)]) == 1
+    assert recheck(tmp_path) == 1
     assert v.read(tmp_path / "report.json")["status"] == status
 
 
@@ -189,11 +203,54 @@ def test_files_changed_after_the_run_are_caught(monkeypatch, tmp_path, name, sta
 ])
 def test_bake_evidence_is_required_and_checked(monkeypatch, tmp_path, change, field):
     go(monkeypatch, tmp_path)
-    data = v.read(tmp_path / "readback.json")
-    change(data["runs"][1])
-    v.write(tmp_path / "readback.json", data)
-    assert v.main(["check", str(tmp_path)]) == 1
+    edit(tmp_path, lambda runs: change(runs[1]))
+    assert recheck(tmp_path) == 1
     assert v.read(tmp_path / "report.json")["runs"][1]["error"]["field"] == field
+
+
+@pytest.mark.parametrize("row, change, field", [
+    (-1, lambda r, first: r["definition_sha256"].update(after="0" * 64), "/definition_sha256"),
+    (-1, lambda r, first: r["definition_sha256"].update(first["definition_sha256"]), "/definition_sha256"),
+    (-1, lambda r, first: r.update(definition="definition.ghx"), "/definition"),
+    (-1, lambda r, first: r.update(origin="host"), "/origin"),
+    (-1, lambda r, first: r.update(missing_components=["MASS：Box 2Pt"]), "/missing_components"),
+    (-1, lambda r, first: r.update(state="PostProcess"), "/state"),
+    (-1, lambda r, first: r.update(inputs=first["inputs"]), "/inputs"),
+    (-1, lambda r, first: r.update(geometry=first["geometry"]), "/geometry"),
+    (-1, lambda r, first: r.update(baked=first["baked"]), "/baked"),
+    (0, lambda r, first: r.update(definition="missing.ghx"), "/definition"),
+    (0, lambda r, first: r.update(origin="host"), "/origin"),
+])
+def test_evidence_is_checked_on_every_row(monkeypatch, tmp_path, row, change, field):
+    """每次只改一处。缺件那一行也不能因为本来就预期失败而跳过核对。"""
+    assert go(monkeypatch, tmp_path)[0] == 0
+    edit(tmp_path, lambda runs: change(runs[row], runs[0]))
+    assert recheck(tmp_path) == 1
+    report = v.read(tmp_path / "report.json")
+    assert report["status"] == "not_as_expected" and report["runs"][row]["error"]["field"] == field
+
+
+def test_missing_definition_file_must_be_present(monkeypatch, tmp_path):
+    go(monkeypatch, tmp_path)
+    (tmp_path / "missing.ghx").unlink()
+    assert recheck(tmp_path) == 1
+    assert v.read(tmp_path / "report.json")["runs"][-1]["error"]["field"] == "/definition"
+
+
+def test_synthetic_run_is_not_accepted_as_host_evidence(monkeypatch, tmp_path):
+    go(monkeypatch, tmp_path)
+    assert v.main(["check", str(tmp_path)]) == 1
+    report = v.read(tmp_path / "report.json")
+    assert report["origin"] == "host" and {r["error"]["field"] for r in report["runs"]} == {"/origin"}
+
+
+def test_report_tells_whether_the_script_is_the_reviewed_one(monkeypatch, tmp_path):
+    assert go(monkeypatch, tmp_path)[1]["script"] == "same"
+    data = v.read(tmp_path / "readback.json")
+    for digest, script in (("0" * 64, "different"), (None, "unknown")):
+        v.write(tmp_path / "readback.json", {**data, "script_sha256": digest})
+        recheck(tmp_path)
+        assert v.read(tmp_path / "report.json")["script"] == script
 
 
 def test_bad_parameters_never_reach_the_host():
