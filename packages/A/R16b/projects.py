@@ -45,17 +45,22 @@ def directory(path):
 
 
 class Projects:
-    def __init__(self, root):
+    def __init__(self, root, *, read_only=False):
         path = Path(root)
         if not path.is_absolute() or str(path).startswith(("//", "\\\\")):
             raise ProjectError("LOCAL_DISK_REQUIRED")
-        path.mkdir(parents=True, exist_ok=True)
+        self.read_only = read_only
+        if not read_only:
+            path.mkdir(parents=True, exist_ok=True)
         self.root = directory(path)
         db = self.root / "archflow.db"
         self._guard(db)
 
         def connect():
             self._guard(db)
+            if read_only:
+                # mode=ro 保留 SQLite 对其他连接提交的可见性，禁止用 immutable 跳过 WAL。
+                return sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, check_same_thread=False)
             return sqlite3.connect(db, check_same_thread=False)
 
         self.engine = sa.create_engine("sqlite://", creator=connect, poolclass=NullPool)
@@ -64,7 +69,10 @@ class Projects:
         def configure(connection, _):
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("PRAGMA busy_timeout=5000")
-            if connection.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+            if read_only:
+                connection.execute("PRAGMA query_only=ON")
+            mode = "PRAGMA journal_mode" if read_only else "PRAGMA journal_mode=WAL"
+            if connection.execute(mode).fetchone()[0] != "wal":
                 raise ProjectError("WAL_REQUIRED")
 
     def _guard(self, db):
@@ -82,10 +90,15 @@ class Projects:
                 raise ProjectError("INVALID_DATABASE")
             if check == db and info.st_nlink:
                 size = info.st_size
-        if not size and any(self.root.glob("prj_*")):
+        if not size and (self.read_only or any(self.root.glob("prj_*"))):
             raise ProjectError("DATABASE_RECOVERY_REQUIRED")
 
+    def require_write(self):
+        if self.read_only:
+            raise ProjectError("READ_ONLY")
+
     def migrate(self, *, rollback=False, extensions=(), target=None):
+        self.require_write()
         config = Config()
         location = Path(__file__).resolve().parent / "migrations"
         config.set_main_option("script_location", str(location).replace("%", "%%"))
@@ -122,6 +135,7 @@ class Workspace:
             return [public(row) for row in rows.mappings()]
 
     def create(self, value):
+        self.store.require_write()
         name = name_of(value)
         key, now = "prj_" + token_hex(12), timestamp()
         row = dict(project_id=key, owner=self.owner, name=name, status="active",
@@ -162,6 +176,7 @@ class Workspace:
             return public(row)
 
     def update(self, key, *, expected, name=None, archive=False):
+        self.store.require_write()
         with self.store.engine.begin() as conn:
             conn.exec_driver_sql("BEGIN IMMEDIATE")
             row = self._row(conn, key)
@@ -195,6 +210,7 @@ class Workspace:
             return public(self._row(conn, key))
 
     def scope(self, key, kind):
+        self.store.require_write()
         if kind not in ("files", "tasks"):
             raise ProjectError("INVALID_DIRECTORY")
         if self.open(key)["status"] != "active":
