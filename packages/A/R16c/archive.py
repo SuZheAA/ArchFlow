@@ -159,6 +159,7 @@ class Archive:
 
     def revoke(self, pid, aid):
         read_scope(self.ws, pid, "files")
+        self.ws.store.require_write()
         with self.ws.store.engine.begin() as db:
             db.exec_driver_sql("BEGIN IMMEDIATE")
             row = self._get(db, pid, aid)

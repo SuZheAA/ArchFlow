@@ -28,6 +28,22 @@ def picture(fmt="PNG"):
     return buf.getvalue()
 
 
+@pytest.mark.parametrize("archived", [False, True])
+def test_read_only_revoke(vault, tmp_path, archived):
+    writer, pid = vault
+    asset = writer.add(pid, picture(), "test.png", "自制", "local")
+    aid = asset["asset_id"]
+    if archived:
+        writer.ws.update(pid, archive=True, expected=writer.ws.open(pid)["updated_at"])
+    reader = Archive(Projects(tmp_path, read_only=True).for_owner("local"))
+    with pytest.raises(ProjectError, match="READ_ONLY"):
+        reader.revoke(pid, aid)
+    assert reader.read(pid, aid)[0] == asset
+    assert writer.revoke(pid, aid)["rights"]["revoked_at"]
+    with pytest.raises(ProjectError, match="AUTH_DENIED"):
+        reader.read(pid, aid)
+
+
 @pytest.mark.parametrize("fmt", ["PNG", "JPEG", "WEBP"])
 def test_reopen(vault, fmt):
     a, p = vault
