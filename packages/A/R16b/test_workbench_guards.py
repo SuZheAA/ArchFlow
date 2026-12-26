@@ -1,3 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 from fastapi.testclient import TestClient
 import pytest
 
@@ -190,3 +193,35 @@ def test_direct_archive_serializes_with_job_creation(desk, tmp_path):
     recover = root + "/jobs/" + pending["run"]["run_id"] + "/recover"
     assert client.post(recover, json={"expected": 1}).status_code == 200
     assert ws.update(pid, expected=renamed["updated_at"], archive=True)["status"] == "archived"
+
+
+def test_recover_once_across_two_workbenches(desk, tmp_path, monkeypatch):
+    client, root, body, project = desk
+    peer = TestClient(create(tmp_path), base_url="http://127.0.0.1")
+    ledger = Jobs(Projects(tmp_path).for_owner("local"))
+    pid = project["project_id"]
+    prior = client.post(root + "/jobs", json=body).json()["run"]
+    pending, _ = ledger.submit(pid, "restart", prior["request"])
+    rid = pending["run"]["run_id"]
+    barrier = Barrier(2, timeout=10)
+    receive = Jobs.receive
+
+    def together(self, *args, **kwargs):
+        # 两个工作台各有一把进程内锁。在写事务之前同步，复现同时确认。
+        barrier.wait()
+        return receive(self, *args, **kwargs)
+
+    monkeypatch.setattr(Jobs, "receive", together)
+
+    def post(workbench):
+        return workbench.post(root + "/jobs/" + rid + "/recover", json={"expected": 1})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = sorted(pool.map(post, (client, peer)), key=lambda response: response.status_code)
+    assert [r.status_code for r in replies] == [200, 409]
+    assert replies[1].json()["detail"] == "STATE_INCONSISTENT"
+    saved = ledger.read(pid, rid)
+    assert saved == replies[0].json()
+    attempt = saved["run"]["attempts"][-1]
+    assert attempt["error"]["code"] == "INTERRUPTED"
+    assert attempt["late_receipt_ids"] == []
