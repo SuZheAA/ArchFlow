@@ -177,3 +177,35 @@ def test_read_error_does_not_echo_path(vault, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(Path, "open", fail)
     report = invoke(tmp_path, pid, monkeypatch, capsys, 1)
     assert report["issues"] == [{"asset_id": aid, "code": "READ_FAILED"}]
+
+
+@pytest.mark.parametrize("column", ["record", "asset_id"])
+def test_malformed_sqlite_text_only_rejects_that_entry(vault, tmp_path, monkeypatch, capsys, column):
+    archive, pid = vault
+    first, bad, last = [add(archive, pid) for _ in range(3)]
+    statement = ("UPDATE assets SET record=CAST(x'ff' AS TEXT) WHERE asset_id=?" if column == "record"
+                 else "UPDATE assets SET asset_id=CAST(x'ff' AS TEXT) WHERE asset_id=?")
+    with archive.ws.store.engine.begin() as db:
+        db.exec_driver_sql(statement, (bad,))
+    original = Path.open
+
+    def guard(self, *args, **kwargs):
+        if self.name == bad:
+            pytest.fail("不得读取无效登记的文件")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guard)
+    report = invoke(tmp_path, pid, monkeypatch, capsys, 1)
+    assert report["issues"] == [{"asset_id": bad if column == "record" else None, "code": "INVALID_RECORD"}]
+    assert report["verified_originals"] == 2
+    assert report["unregistered_entries"] == int(column == "asset_id")
+    assert first not in str(report) and last not in str(report)
+
+
+def test_binary_record_cannot_claim_upload(vault, tmp_path, monkeypatch, capsys):
+    archive, pid = vault
+    bad = add(archive, pid)
+    replace(archive, pid, bad, json.dumps(archive.list(pid)[0]).encode())
+    report = invoke(tmp_path, pid, monkeypatch, capsys, 1)
+    assert report["issues"] == [{"asset_id": bad, "code": "INVALID_RECORD"}]
+    assert not report["verified_originals"]

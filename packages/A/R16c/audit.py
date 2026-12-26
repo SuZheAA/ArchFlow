@@ -64,17 +64,25 @@ def inspect_originals(workspace, pid):
 
         folder = read_scope(workspace, pid, "files")
         # 先取完游标，避免保留旧的 SQLite 读快照而察觉不到并发撤权。
+        # 逐行解码。SQLite 允许 TEXT 中存在非法字节，驱动默认会在取整批结果时中止。
+        encoding = db.exec_driver_sql("PRAGMA encoding").scalar_one()
         rows = db.exec_driver_sql(
-            "SELECT asset_id,record FROM assets WHERE project_id=? ORDER BY rowid", (pid,)
+            "SELECT CASE WHEN typeof(asset_id)='text' THEN CAST(asset_id AS BLOB) END,"
+            " CASE WHEN typeof(record)='text' THEN CAST(record AS BLOB) END"
+            " FROM assets WHERE project_id=? ORDER BY rowid", (pid,)
         ).all()
-        for aid, raw in rows:
-            if not isinstance(aid, str) or not re.fullmatch(r"ast_[0-9a-f]{24}", aid):
+        for value, raw in rows:
+            try:
+                aid = value.decode(encoding) if value is not None else None
+            except UnicodeDecodeError:
+                aid = None
+            if not aid or not re.fullmatch(r"ast_[0-9a-f]{24}", aid):
                 issues.append(dict(asset_id=None, code="INVALID_RECORD"))
                 continue
             registered.add(aid)
             try:
-                row = _record(raw, pid, aid)
-            except ProjectError:
+                row = _record(raw.decode(encoding) if raw is not None else None, pid, aid)
+            except (ProjectError, UnicodeDecodeError):
                 issues.append(dict(asset_id=aid, code="INVALID_RECORD"))
                 continue
             if (row["role"] == "original") != (row["origin"]["type"] == "upload"):
