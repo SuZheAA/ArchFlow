@@ -1,4 +1,5 @@
 import asyncio
+import sys
 from copy import deepcopy
 
 import httpx
@@ -8,7 +9,7 @@ from packages.A.R04c import workflow as w
 from packages.A.R08a.test_iterations import start, run, save
 from packages.A.R16b.projects import Projects, ProjectError
 from packages.A.R17b.preview import application
-from packages.A.R17c.reopen import Version
+from packages.A.R17c.reopen import Version, main
 
 
 def prepared(root):
@@ -96,17 +97,39 @@ def test_modified_snapshot_and_late_revocation(tmp_path, monkeypatch):
 
 
 def test_read_only_http(tmp_path):
-    h, pid, _, last = prepared(tmp_path)
+    h, pid, first, last = prepared(tmp_path)
     panel = Version(h.flow, pid, last)
-    app = application([panel], 8717, "local-test")
+    app = application([panel, Version(h.flow, pid, first)], 8717, "local-test")
     origin = "http://127.0.0.1:8717"
 
     async def check():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as client:
             assert (await client.get("/api/0")).status_code == 403
             client.headers.update({"X-Preview": "local-test", "Origin": origin})
-            assert (await client.get("/api/0")).json()["version"] == last
+            for slot, version, seed in [(0, last, 17), (1, first, 42), (0, last, 17)]:
+                response = await client.get(f"/api/{slot}")
+                assert response.headers["cache-control"] == "no-store"
+                state = response.json()
+                assert state["version"] == version and state["brief_version"] == 1
+                assert state["model"] == {"model_id": "simulation-image", "revision": None}
+                assert state["settings"] == [{"name": "seed", "value": seed, "source": "explicit"}]
+                assert not state["retryable"]
+                assert not {"prompt", "request", "template", "chain", "rights"} & state.keys()
             assert (await client.post("/api/0/1/retry")).status_code == 409
             result = await client.get("/api/0/1/output")
             assert result.status_code == 200 and result.content == panel.restore()["images"]["output"][1]
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("data", [b"", b"not a database" * 50])
+def test_cli_rejects_unusable_database(tmp_path, monkeypatch, capsys, data):
+    db = tmp_path / "archflow.db"
+    db.write_bytes(data)
+    monkeypatch.setattr(sys, "argv", ["reopen", str(tmp_path), "prj_" + "a"*24, "b"*64])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert not captured.out and "无法访问项目库" in captured.err
+    assert "Traceback" not in captured.err and str(tmp_path) not in captured.err
+    assert db.read_bytes() == data

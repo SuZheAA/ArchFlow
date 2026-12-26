@@ -1,8 +1,11 @@
 """按内容摘要重开版本。在项目内读回，既不导出副本也不重跑模型。"""
 import argparse
 import json
+import sqlite3
 from pathlib import Path
 from secrets import token_urlsafe
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from packages.A.R02b.compiler import digest
 from packages.A.R04c.workflow import Workflow
@@ -77,7 +80,10 @@ class Version:
                 return result
             if result["effective"] != ref["attempt_no"]:
                 raise ProjectError("STATE_INCONSISTENT")
-            return dict(result, retryable=False, version=self.version)
+            req = bundle["request"]
+            return dict(result, retryable=False, version=self.version,
+                        brief_version=req["brief"]["version"], model=bundle["capability"]["model"],
+                        settings=req["settings"])
         return self._consistent(preview)
 
     def retry(self, expected):
@@ -95,7 +101,10 @@ def main():
             or args.port is not None and not 1024 <= args.port <= 65535):
         cli.error("请核对项目库和端口")
     try:
-        flow = Workflow(Projects(args.root).for_owner("local"))
+        projects = Projects(args.root)
+        if (args.root / "archflow.db").stat().st_size == 0:
+            cli.error("无法访问项目库，数据库为空")
+        flow = Workflow(projects.for_owner("local"))
         panels = [Version(flow, args.project, v) for v in args.versions]
         rows = []
         for panel in panels:
@@ -106,6 +115,8 @@ def main():
                              images={k: row["sha256"] for k, (row, _) in bundle["images"].items()}))
     except ProjectError as exc:
         cli.error(str(exc))
+    except (SQLAlchemyError, sqlite3.DatabaseError, OSError):
+        cli.error("无法访问项目库，请检查占用情况和数据库完整性")
     print(json.dumps(rows, ensure_ascii=False, indent=2))
     if args.port is not None:
         import uvicorn
