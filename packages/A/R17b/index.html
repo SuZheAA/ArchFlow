@@ -17,6 +17,12 @@
 <button id="refresh">刷新</button>
 </section>
 <p id="detail"></p>
+<section id="snapshot" aria-label="已保存版本" hidden>
+  <div><span>版本摘要</span><code id="version"></code></div>
+  <div><span>提示版本</span><output id="brief"></output></div>
+  <div><span>模型</span><output id="model"></output></div>
+  <div><span>请求参数</span><output id="settings"></output></div>
+</section>
 <div class="feedback">
 <span id="status" role="status">正在读取任务…</span>
 <button id="retry" hidden>新建尝试并重试</button>

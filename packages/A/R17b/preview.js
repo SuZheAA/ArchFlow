@@ -36,6 +36,8 @@ function clear() {
   figures.forEach(f=>f.reset());
   $('output').querySelector('span').hidden=false;
   $('detail').textContent='';
+  $('snapshot').hidden=true;
+  for(const id of ['version','brief','model','settings']) $(id).textContent='';
   retry.hidden=true;
 }
 async function api(path, method='GET') {
@@ -71,6 +73,15 @@ async function load(mode) {
     $('output').querySelector('span').hidden=!!data.output;
     $('detail').textContent=[data.host==='rhino'?'Rhino':'SketchUp',
       data.projection==='perspective'?'透视':'平行',data.run].join(' · ');
+    if (data.version) {
+      $('version').textContent=data.version;
+      $('brief').textContent=data.brief_version==null?'未提供':'v'+data.brief_version;
+      $('model').textContent=data.model?
+        [data.model.model_id,data.model.revision].filter(Boolean).join(' · '):'未提供';
+      $('settings').textContent=data.settings?.map(s=>
+        (s.name==='seed'?'种子':s.name)+' '+s.value).join(' · ') || '未提供';
+      $('snapshot').hidden=false;
+    }
     status.textContent=[data.archived?'已归档 · 只读':data.stale?'配置已换版 · 只读':null,'尝试 #'+row.number,labels[row.status],row.error,
       data.effective?'有效结果 #'+data.effective:'暂无有效结果',
       '本次迟到回执 '+row.late+' 条'].filter(Boolean).join(' · ');

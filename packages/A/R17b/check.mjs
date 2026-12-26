@@ -43,6 +43,34 @@ try {
       assert.equal(await $('#'+other+' button').getAttribute('aria-pressed'),'false');
       await $('#'+id+' button').click();
     }
+    assert(await $('#snapshot').isHidden());
+    // 只替换测试页的可选版本字段，验证旧版回执、切换和异常清屏。
+    const route=origin+'/api/1';
+    await page.route(route,async r=>{
+      const response=await r.fetch();
+      await r.fulfill({response,json:{...await response.json(),version:'f'.repeat(64),
+        brief_version:3, model:{model_id:'<i>测试</i>',revision:null},
+        settings:[{name:'seed',value:0}]}});
+    });
+    await $('#refresh').click();
+    await $('#snapshot').waitFor();
+    assert.equal(await $('#version').textContent(),'f'.repeat(64));
+    assert.equal(await $('#brief').textContent(),'v3');
+    assert.equal(await $('#model').textContent(),'<i>测试</i>');
+    assert.equal(await $('#model i').count(),0);
+    assert.equal(await $('#settings').textContent(),'种子 0');
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await $('#slot').selectOption('0');
+    await $('#output img').waitFor();
+    assert(await $('#snapshot').isHidden());
+    await $('#slot').selectOption('1');
+    await $('#snapshot').waitFor();
+    await page.unroute(route);
+    await page.route(route,r=>r.fulfill({status:409}));
+    await $('#refresh').click();
+    await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('未能验证'));
+    assert(await $('#snapshot').isHidden());
+    for (const id of ['version','brief','model','settings']) assert.equal(await $('#'+id).textContent(),'');
     assert.deepEqual(errors,[]);
     console.log('PASS',width,'attempts, history, selection, independent zoom');
     await page.close();
