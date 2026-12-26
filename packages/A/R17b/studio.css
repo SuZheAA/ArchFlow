@@ -1,0 +1,18 @@
+.layout{display:grid;grid-template-columns:minmax(0,3fr) minmax(320px,2fr);gap:20px}
+figure div{height:clamp(260px,49vh,680px)}
+form,details{padding:16px 20px}
+form{background:white;border:1px solid #d2dbd7;border-radius:10px;min-width:0}
+h2{font-size:20px;margin:0}
+form label,form small{display:block;margin:16px 0}
+code,#prompt,#note{overflow-wrap:anywhere}
+#prompt{white-space:pre-wrap;max-height:28vh;overflow:auto;padding:12px;background:#edf3f0;border-radius:6px}
+input[type=number]{font:inherit;max-width:100%;padding:7px;border:1px solid #a4b9b6;border-radius:6px}
+input[type=checkbox]{accent-color:#126755}
+#submit{background:#126755;color:white}
+#submit:disabled{background:#556665}
+a{color:#0a6055;font-weight:600}
+summary{cursor:pointer}
+@media(max-width:800px){
+ .layout{grid-template-columns:minmax(0,1fr)}
+ figure div{height:34vh}
+}

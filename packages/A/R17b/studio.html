@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ArchFlow · 图生图校样</title>
+<link rel="stylesheet" href="/preview.css">
+<link rel="stylesheet" href="/studio.css">
+<script type="module" src="/studio.js"></script>
+</head>
+<body>
+<header><strong>ArchFlow</strong><span>图生图工作台</span><b>离线模拟</b></header>
+<main>
+<section class="bar">
+<h1>制作图像校样</h1>
+<label>已登记视图 <select id="source" disabled></select></label>
+<button id="reload" disabled>重新核对</button>
+</section>
+<p>本机模拟只检查图像、配置和任务流程，不解析提示语义，不调用生成模型。</p>
+<section class="layout">
+<figure><figcaption>宿主原图 <small id="host"></small></figcaption>
+<div><img id="image" alt="已核对的原始导图" hidden></div>
+<details><summary>原件 SHA-256</summary><code id="sha"></code></details>
+</figure>
+<form id="edit">
+<h2>本次配置</h2>
+<p id="meta"></p><div id="prompt"></div>
+<label>随机种子 <input id="seed" required type="number" min="0" max="4294967295" step="1" disabled></label>
+<label><input id="confirm" type="checkbox" required disabled> 已核对原图、提示与种子，允许在本机写入模拟任务</label>
+<button type="submit" id="submit" disabled>制作校样</button>
+<small>同一配置重复提交会打开已有任务。失败后可在结果页查看原因并重试。</small>
+<p role="status" id="note"></p>
+<a id="open" hidden>查看原图与校样</a>
+</form>
+</section>
+</main>
+</body>
+</html>
