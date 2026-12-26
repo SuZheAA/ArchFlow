@@ -15,6 +15,11 @@ from packages.A.R16c.archive import check_rights
 from packages.A.R17b.preview import Preview, application
 
 
+def _decision(bundle):
+    node = bundle["chain"][-1]
+    return dict(decision=node["decision"], recorded_at=node.get("recorded_at"))
+
+
 class Version:
     """每次读取重新核验依赖。返回的 bytes 只供当次本机使用。"""
 
@@ -83,7 +88,7 @@ class Version:
             req = bundle["request"]
             return dict(result, retryable=False, version=self.version,
                         brief_version=req["brief"]["version"], model=bundle["capability"]["model"],
-                        settings=req["settings"])
+                        settings=req["settings"], **_decision(bundle))
         return self._consistent(preview)
 
     def retry(self, expected):
@@ -115,6 +120,7 @@ def main():
             bundle = panel.restore()
             req = bundle["request"]
             rows.append(dict(version=panel.version, brief=req["brief"], settings=req["settings"],
+                             **_decision(bundle),
                              model=bundle["capability"]["model"], simulated=True,
                              images={k: row["sha256"] for k, (row, _) in bundle["images"].items()}))
     except ProjectError as exc:

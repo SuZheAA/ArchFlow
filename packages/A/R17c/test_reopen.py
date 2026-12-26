@@ -113,6 +113,9 @@ def test_read_only_http(tmp_path, read_only):
                 assert response.headers["cache-control"] == "no-store"
                 state = response.json()
                 assert state["version"] == version and state["brief_version"] == 1
+                assert state["decision"] == "keep"
+                assert state["recorded_at"] == h.trace(pid, version)[-1].get("recorded_at")
+                assert not {"comment", "reason", "parent"} & state.keys()
                 assert state["model"] == {"model_id": "simulation-image", "revision": None}
                 assert state["settings"] == [{"name": "seed", "value": seed, "source": "explicit"}]
                 assert not state["retryable"]
