@@ -10,12 +10,19 @@ import sys
 from types import ModuleType, SimpleNamespace as NS
 
 import numpy as np
+from PIL import Image, ImageDraw
 import pytest
 
 from packages.B.R04a import fixtures as fx, intake
 
 SCRIPT = Path(__file__).with_name("export_rhino.py")
 W, H = 1600, 900
+MODE = "Shaded"
+FILL, GRID = (150, 160, 170), (255, 0, 0)
+# 相机能看到的屋顶、南墙、西墙
+FACES = [[(0, 0, 6000), (11400, 0, 6000), (11400, 9600, 6000), (0, 9600, 6000)],
+         [(0, 0, 0), (11400, 0, 0), (11400, 0, 6000), (0, 0, 6000)],
+         [(0, 0, 0), (0, 9600, 0), (0, 9600, 6000), (0, 0, 6000)]]
 
 
 def vec(p):
@@ -34,6 +41,7 @@ class Viewport:
         self.Size, self.IsPerspectiveProjection = NS(Width=size[0], Height=size[1]), True
         self.near, self.CameraUp, self.locked = 100.0, vec((0, 0, 1)), False
         self.Camera35mmLensLength = 50.0  # Rhino 默认透视视口
+        self.ConstructionGridVisible = self.ConstructionAxesVisible = self.WorldAxesVisible = True
 
     def SetCameraLocations(self, target, location):
         self.CameraLocation, self.CameraDirection = location, vec(arr(target) - arr(location))
@@ -82,17 +90,43 @@ def install(monkeypatch, size=(W, H), objects=0, **state):
             self.FrustumRight = v.half_height * v.Size.Width / v.Size.Height
             self.FrustumLeft, self.CameraAngle = -self.FrustumRight, math.atan(v.half_height / v.near)
 
+    def at(p):
+        q = viewport.WorldToClient(vec(p))
+        return q.X, q.Y
+
+    def shoot(size, shaded, grid):
+        image = Image.new("RGB", size, "white")
+        pen = ImageDraw.Draw(image)
+        for face in FACES:
+            pen.polygon([at(p) for p in face], fill=FILL if shaded else None, outline="black")
+        if grid:
+            pen.line((0, size[1] - 1, size[0], size[1] - 1), fill=GRID)
+        points = [at(a["world"]) for a in fx.anchors("RH-P")]
+        marks = fx.drawing(size, points)
+        for x, y in points:  # 标记四周留白，免得填充色影响量点
+            box = tuple(round(v) for v in (x - 20, y - 20, x + 20, y + 20))
+            image.paste(marks.crop(box), box)
+        return NS(Save=lambda path, kind: Path(path).write_bytes(fx.png(image)))
+
     class Capture:
+        """冷启动实测：这个接口不理会视口的显示模式，出线框。"""
         def CaptureToBitmap(self, view):
-            points = [viewport.WorldToClient(vec(a["world"])) for a in fx.anchors("RH-P")]
-            image = fx.drawing((self.Width, self.Height), [(p.X, p.Y) for p in points])
-            return NS(Save=lambda path, kind: Path(path).write_bytes(fx.png(image)))
+            return shoot((self.Width, self.Height), False, self.DrawGrid or self.DrawAxes or self.DrawGridAxes)
+
+    def capture_view(size, *args):
+        """冷启动实测：RhinoView 的两种重载中，只有显式传入显示模式的才着色。"""
+        if args == (MODE,):
+            v = viewport
+            return shoot((size.Width, size.Height), True,
+                         v.ConstructionGridVisible or v.ConstructionAxesVisible or v.WorldAxesVisible)
+        grid, world_axes, cplane_axes = args
+        return shoot((size.Width, size.Height), False, grid or world_axes or cplane_axes)
 
     def save(path, options):
         Path(path).write_bytes(b"model")
         return True
 
-    doc = NS(Objects=NS(Count=objects, AddBrep=lambda b: None), Views=NS(ActiveView=NS(ActiveViewport=viewport, Redraw=lambda: None)),
+    doc = NS(Objects=NS(Count=objects, AddBrep=lambda b: None), Views=NS(ActiveView=NS(ActiveViewport=viewport, Redraw=lambda: None, CaptureToBitmap=capture_view)),
              AdjustModelUnitSystem=lambda unit, scale: None, ModelUnitSystem=NS(ToString=lambda: "Millimeters"), Write3dmFile=save)
     rhino = ModuleType("Rhino")
     rhino.RhinoDoc, rhino.UnitSystem = NS(ActiveDoc=doc), NS(Millimeters=2)
@@ -112,7 +146,6 @@ def install(monkeypatch, size=(W, H), objects=0, **state):
 
 def measure(folder):
     """从图上量标记重心，代替人工量点。"""
-    from PIL import Image
     data = json.loads((folder / "measured.json").read_text("utf-8"))
     for name in data:
         export = json.loads((folder / f"{name}.view.json").read_text("utf-8"))
@@ -131,6 +164,23 @@ def test_export_then_intake(monkeypatch, tmp_path, capsys):
         row, result = intake.check(tmp_path, name, intake.read(tmp_path / "registration.json"))
         assert row["status"] == "verified" and result["source_view"]["projection"] == projection
         assert row["host_vs_if_px"] < 0.001 and row["measured_vs_if_px"] < 1.1
+
+
+def test_cold_start_images_are_shaded_without_grid(monkeypatch, tmp_path):
+    """防止退回会出线框的截图接口。只查替身图，真实宿主按 Export.md 复测。"""
+    install(monkeypatch)(str(tmp_path))
+    centres = [np.mean(face, axis=0) for face in FACES]
+    for name in ("PERSP", "PARALLEL"):
+        d = intake.read(tmp_path / f"{name}.view.json")["description"]
+        viewport = Viewport((W, H))
+        viewport.CameraLocation, viewport.CameraDirection = vec(d["camera_location"]), vec(d["camera_direction"])
+        viewport.near, viewport.half_height = d["frustum"]["near"], d["frustum"]["top"]
+        viewport.IsPerspectiveProjection = d["projection"] == "perspective"
+        with Image.open(tmp_path / f"{name}.png") as im:
+            assert im.size == (W, H)
+            for p in map(viewport.WorldToClient, map(vec, centres)):
+                assert im.getpixel((int(p.X), int(p.Y))) == FILL
+            assert GRID not in {color for _, color in im.getcolors()}
 
 
 @pytest.mark.parametrize("perspective", [True, False])
