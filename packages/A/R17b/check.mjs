@@ -54,6 +54,7 @@ try {
     await page.route(route,async r=>{
       const response=await r.fetch();
       await r.fulfill({response,json:{...await response.json(),version:'f'.repeat(64),
+        decision:'revise',recorded_at:'2026-12-27T01:02:03.012500Z',
         brief_version:3, model:{model_id:'<i>测试</i>',revision:null},
         settings:[{name:'seed',value:0}]}});
     });
@@ -61,6 +62,9 @@ try {
     await $('#snapshot').waitFor();
     assert.equal(await $('#version').textContent(),'f'.repeat(64));
     assert.equal(await $('#brief').textContent(),'v3');
+    assert.equal(await $('#choice').count(),1);
+    assert.equal(await $('#choice').textContent(),'修改');
+    assert.equal(await $('#recorded').textContent(),'2026-12-27 01:02:03.012500 UTC');
     assert.equal(await $('#model').textContent(),'<i>测试</i>');
     assert.equal(await $('#model i').count(),0);
     assert.equal(await $('#settings').textContent(),'种子 0');
@@ -72,13 +76,17 @@ try {
     await $('#output img').waitFor();
     await $('#snapshot').waitFor();
     assert.equal(await $('#settings').textContent(),'无参数');
+    assert.equal(await $('#choice').textContent(),'未提供');
+    assert.equal(await $('#recorded').textContent(),'未记录');
     await page.unroute(first);
     await page.route(first,async r=>{
       const response=await r.fetch();
-      await r.fulfill({response,json:{...await response.json(),version:'a'.repeat(64)}});
+      await r.fulfill({response,json:{...await response.json(),version:'a'.repeat(64),decision:'constructor',recorded_at:'not a timestamp'}});
     });
     await $('#refresh').click();
     await page.waitForFunction(()=>document.querySelector('#settings').textContent==='未提供');
+    assert.equal(await $('#choice').textContent(),'未提供');
+    assert.equal(await $('#recorded').textContent(),'未记录');
     await page.unroute(first);
     await page.route(first,r=>r.fulfill({status:409}));
     await $('#slot').selectOption('1');
@@ -107,7 +115,7 @@ try {
     assert(await $('#snapshot').isHidden());
     await page.evaluate(()=>window.finishOld());
     assert.deepEqual(await $('#slot option').allTextContents(),['任务 1','任务 2']);
-    for (const id of ['version','brief','model','settings']) assert.equal(await $('#'+id).textContent(),'');
+    for (const id of ['version','brief','model','settings','choice','recorded']) assert.equal(await $('#'+id).textContent(),'');
     assert.deepEqual(errors,[]);
     console.log('PASS',width,'attempts, history, selection, independent zoom');
     await page.close();
