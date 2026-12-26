@@ -12,7 +12,7 @@ from packages.A.R16e.jobs import Jobs, failure, uid, MIGRATIONS as RUNS
 from packages.A.R16f.adapters import LINE, profile
 from packages.A.R16g.templates import Templates, MIGRATIONS as BRIEFS
 from packages.A.R17a.configuration import Configurations, inspect_source
-from .registry import SourceArchive, MIGRATIONS as VIEWS
+from .registry import AssetDigestMismatch, SourceArchive, MIGRATIONS as VIEWS
 
 MIGRATIONS = [FILES, RUNS, BRIEFS, VIEWS]
 CID = "cap_localimage01"
@@ -151,6 +151,11 @@ class Workflow:
             # 不拦截进程退出、键盘中断等 BaseException。
             # 不再读取输入或写结果。独立事务仍核对项目、尝试号及迟到回执。
             error = _failure(exc, stage)
+            if (stage == "load" and isinstance(exc, AssetDigestMismatch)
+                    and exc.asset_id == request["input_asset_id"]):
+                # 只允许请求新的尝试。retry 在写锁内按原配置重新核查文件与授权。
+                error["retryable"] = True
+                error["message"] = "标准图无法核验，请恢复与登记摘要一致的文件后再重试"
             failed = Jobs(self.archive.ws).receive(pid, rid, number, uid("receipt"), error=error)
             if isinstance(exc, ProjectError) and str(exc) != "TRANSFORM_INVALID":
                 raise
