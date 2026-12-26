@@ -83,12 +83,37 @@ createApp({
         if (archive) message.value = "已移到「已归档」。";
       });
     }
-    onMounted(refresh);
-    return {enabled: import.meta.env.VITE_WORKBENCH==="1", shown, current, busy, draft, rename, archived, message, refresh, switchTab, open, create, update};
+    const combined = import.meta.env.BASE_URL === "/projects/";
+    const sources = ref(0);
+    const session = location.hash.slice(1);
+    async function checkStudio() {
+      const token = session;
+      if (!combined || !/^[A-Za-z0-9_-]{43}$/.test(token)) return;
+      try {
+        const response = await fetch("/api/studio/sources", {
+          headers: {"X-Preview": token}, cache: "no-store", redirect: "error", mode: "same-origin"
+        });
+        if (!response.ok) return;
+        const count = await response.json();
+        if (Number.isSafeInteger(count) && count > 0) sources.value = count;
+      } catch { sources.value = 0; }
+    }
+    function openStudio() {
+      if (sources.value) window.open("/studio#" + session, "_blank", "noopener,noreferrer");
+    }
+    onMounted(() => { void refresh(); void checkStudio(); });
+    return {combined, sources, openStudio, enabled: import.meta.env.VITE_WORKBENCH==="1", shown, current, busy, draft, rename, archived, message, refresh, switchTab, open, create, update};
   },
   template: `
     <main>
       <header><b>ArchFlow</b><span>住宅设计</span><small>本机项目库</small></header>
+      <aside class="studio" v-if="combined">
+        <div><strong>图生图校样</strong>　<small>独立库 · 离线模拟</small>
+          <p v-if="sources">已选 {{sources}} 个视图。校样不会读取或写入下方项目。</p>
+          <p v-else>请用本次启动时打印的完整链接进入校样。</p>
+        </div>
+        <button class="primary" v-if="sources" @click="openStudio">打开校样 ↗</button>
+      </aside>
       <div class="intro"><h1>项目</h1><button @click="refresh" :disabled="busy">刷新列表</button></div>
       <form @submit.prevent="create">
         <input aria-label="新项目名称" v-model="draft" maxlength="200" placeholder="输入住宅项目名称" required>

@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import {createRequire} from "node:module";
+import {resolve} from "node:path";
+import {readFileSync} from "node:fs";
+
+const {chromium}=createRequire(resolve(process.env.ARCHFLOW_CI, "package.json"))("@playwright/test");
+const token=readFileSync(0,"utf8").trim();
+if(!/^[A-Za-z0-9_-]{43}$/.test(token)) throw Error("需要本轮测试令牌");
+const origin="http://127.0.0.1:8789", host=process.argv[2];
+const browser=await chromium.launch({channel:"msedge",args:["--disable-gpu"]});
+try {
+  for (const width of [1280,390]) {
+    const context=await browser.newContext({viewport:{width,height:850}});
+    const errors=[];
+    context.on("page",p=>p.on("pageerror",e=>errors.push(e.name)));
+    context.setDefaultTimeout(16000);
+    await context.route("**/*",r=>{
+      const req=r.request(), url=req.url();
+      if(url.includes(token) || (req.postData()||"").includes(token) ||
+         (!url.startsWith(origin+"/") && !url.startsWith("blob:"))) {
+        errors.push("unexpected request");
+        return r.abort();
+      }
+      if(url.includes("/api/projects") && req.headers()["x-preview"]) errors.push("mixed headers");
+      return r.continue();
+    });
+    const p=await context.newPage();
+    await p.goto(origin+"/projects/");
+    await p.locator("aside.studio").waitFor();
+    assert(await p.locator("aside.studio button").isHidden());
+    await p.goto(origin+"/projects/#"+token);
+    await p.reload();
+    const open=p.locator("aside.studio button");
+    await open.waitFor();
+    await p.getByLabel("新项目名称").fill("住宅 "+width);
+    await p.getByRole("button",{name:/新建项目/}).click();
+    await p.locator("article h2").getByText("住宅 "+width).waitFor();
+    assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    const [page]=await Promise.all([context.waitForEvent("page"),open.click()]);
+    assert(await page.evaluate(()=>window.opener===null));
+    const $=s=>page.locator(s);
+    for(const i of [0,1]){
+      await $("#image").waitFor();
+      if(i) await $("#source").selectOption("1");
+      const label=host+" · "+(i?"平行":"透视");
+      await page.waitForFunction(l=>document.getElementById("host").textContent===l,label);
+      assert(await $("#submit").isDisabled());
+      await $("#seed").fill(String(width+i));
+      await $("#confirm").check();
+      await $("#submit").click();
+      await $("#revision").waitFor();
+      await $("#decision").selectOption("keep");
+      await $("#reason").fill("演示记录");
+      await $("#comment").fill("离线流程复测");
+      await $("#approve").check();
+      await $("#save").click();
+      await $("#reopen").waitFor();
+      const [view]=await Promise.all([context.waitForEvent("page"),$("#reopen").click()]);
+      await view.locator("#output img").waitFor();
+      assert(await view.locator("#original img").isVisible());
+      assert(await view.locator("#retry").isHidden());
+      assert.equal(await view.locator("#version").textContent(),(await $("#receipt").textContent()).slice(-64));
+      await view.close();
+    }
+    assert.equal(await p.locator("article h2").textContent(),"住宅 "+width);
+    assert.deepEqual(errors,[]);
+    await context.close();
+    console.log("PASS",host,width,"two views, version save and read-only reopen, separate project and no external requests");
+  }
+} finally {await browser.close();}
