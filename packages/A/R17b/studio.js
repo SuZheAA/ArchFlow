@@ -13,6 +13,7 @@ function clearReceipt() {
 function clearRevision() {
   candidate=null;
   revision.reset();
+  validateText();
   revision.hidden=true;
   el('fields').disabled=true;
   el('candidate').textContent='';
@@ -29,9 +30,27 @@ function offer(row) {
   open.rel='noopener';
   revision.hidden=false;
 }
+function validateText() {
+  const problems=[];
+  for(const [id,name] of [['reason','理由'],['comment','评语']]) {
+    const input=el(id);
+    const value=input.value.normalize('NFC');
+    // 保留原输入，包含零宽连接符的组合表情不能静默拆分。
+    let problem='';
+    if(/[\p{Cc}\p{Cs}\p{Cf}]/u.test(value))
+      problem=name+'含控制字符、隐藏格式或组合表情，请重新输入相关文字。';
+    else if([...value.trim()].length>1000)
+      problem=name+'规范化后超过 1000 字，请缩短。';
+    if(problem) problems.push(problem);
+    input.setAttribute('aria-invalid',String(!!problem));
+  }
+  el('validation').textContent=problems.join(' ');
+  return !problems.length;
+}
 function updateSave() {
+  const valid=validateText();
   el('fields').disabled=busy || !candidate;
-  el('save').disabled=busy || !candidate || !el('approve').checked ||
+  el('save').disabled=!valid || busy || !candidate || !el('approve').checked ||
     !el('decision').value || !el('reason').value.trim() || !el('comment').value.trim();
 }
 revision.oninput=event=>{
@@ -41,7 +60,7 @@ revision.oninput=event=>{
 };
 revision.onsubmit=async event=>{
   event.preventDefault();
-  if(busy || !candidate || el('save').disabled) return;
+  if(busy || !candidate || el('save').disabled || !validateText()) return;
   const selected=candidate;
   const data={...selected,confirmed:el('approve').checked,parent:parentSelect.value || null,
     decision:el('decision').value,reason:el('reason').value,comment:el('comment').value};
