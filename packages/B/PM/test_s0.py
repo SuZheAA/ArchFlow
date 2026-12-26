@@ -2,9 +2,9 @@
 import contextlib
 import copy
 import importlib.util
-import inspect
 import io
 import json
+import re
 import subprocess
 import sys
 import time
@@ -20,6 +20,18 @@ from packages.B.PM.worker import RUNS, STAGES, STEPS, Blank, Condition, Numeric
 from packages.B.PW import check_weights as pw, test_check_weights as pw_test
 
 FULL = None
+LIBRARIES = ("torch", "diffusers")
+LOADED = set()  # 本模块开始前已在进程里的推理库。整仓测试时可能由别的包载入
+
+
+def setUpModule():
+    LOADED.update(set(LIBRARIES) & set(sys.modules))
+
+
+def tearDownModule():
+    fresh = set(LIBRARIES) & set(sys.modules) - LOADED
+    if fresh:
+        raise AssertionError(f"测试父进程载入了推理库：{sorted(fresh)}")
 
 
 def full():
@@ -540,38 +552,79 @@ class OrderTest(unittest.TestCase):
                 s0_worker.guard(event, args)
 
 
-@unittest.skipUnless(importlib.util.find_spec("diffusers") and importlib.util.find_spec("torch"), "没有推理库")
+def interface_command(name):
+    return [sys.executable, "-B", "-X", "faulthandler", "-m", "unittest", f"packages.B.PM.s0_interface.InterfaceChecks.{name}"]
+
+
 class InterfaceTest(unittest.TestCase):
-    """对照已安装的 Diffusers 核对接口。只建极小的空结构，不做前向计算，不读权重。"""
+    """两项接口核对各用一个子进程，父进程不载入推理库。缺库才跳过，出错、崩溃、漏跑和超时都算失败。"""
+    timeout_s = 300
+
+    def isolated(self, name):
+        missing = [library for library in LIBRARIES if importlib.util.find_spec(library) is None]
+        if missing:
+            self.skipTest(f"没有推理库：{'、'.join(missing)}")
+        environment = {**pe.probe_environment(), "CUDA_VISIBLE_DEVICES": "-1"}
+        try:
+            child = subprocess.run(interface_command(name), cwd=pm.ROOT, env=environment, stdin=subprocess.DEVNULL, capture_output=True,
+                                   text=True, encoding="utf-8", errors="replace", timeout=self.timeout_s)
+        except subprocess.TimeoutExpired:
+            self.fail(f"{name} 超过 {self.timeout_s} 秒，已终止")
+        # 只看退出码不够：Python 3.11 一项都没跑也返回 0
+        if child.returncode or not re.search(r"^Ran 1 test in \S+\n\nOK$", child.stderr, re.M):
+            self.fail(f"{name} 未通过，退出码 {child.returncode}\n{child.stderr[-4000:]}")
 
     def test_signatures(self):
-        import torch
-        from diffusers import AutoencoderKL, StableDiffusionXLImg2ImgPipeline as Pipeline, UNet2DConditionModel
-        call = set(inspect.signature(Pipeline.__call__).parameters)
-        self.assertLessEqual({"prompt_embeds", "negative_prompt_embeds", "pooled_prompt_embeds", "negative_pooled_prompt_embeds", "image",
-                              "num_inference_steps", "strength", "guidance_scale", "generator", "original_size", "target_size",
-                              "crops_coords_top_left", "output_type", "callback_on_step_end"}, call)
-        self.assertLessEqual({"onload_device", "offload_device", "offload_type", "num_blocks_per_group", "use_stream"},
-                             set(inspect.signature(UNet2DConditionModel.enable_group_offload).parameters))
-        self.assertTrue(isinstance(Pipeline.num_timesteps, property) and isinstance(Pipeline.guidance_scale, property))
-        self.assertTrue(hasattr(AutoencoderKL, "enable_tiling") and hasattr(torch.cuda, "get_per_process_memory_fraction"))
+        self.isolated("test_signatures")
 
     def test_pipeline_accepts_config_only_vae(self):
-        """管线接受 meta 设备上的 VAE，执行设备取自主干的卸载设置。"""
-        import torch
-        from diffusers import AutoencoderKL, EulerDiscreteScheduler, StableDiffusionXLImg2ImgPipeline, UNet2DConditionModel
-        with torch.device("meta"):
-            shell = AutoencoderKL.from_config(dict(AutoencoderKL(block_out_channels=(8,), norm_num_groups=4).config))
-        unet = UNet2DConditionModel(block_out_channels=(8, 8), norm_num_groups=4, cross_attention_dim=8, attention_head_dim=2,
-                                    down_block_types=("DownBlock2D", "CrossAttnDownBlock2D"), up_block_types=("CrossAttnUpBlock2D", "UpBlock2D"))
-        with mock.patch.object(torch.accelerator, "current_accelerator", return_value=torch.device("cuda")):  # 只用来取模块名
-            unet.enable_group_offload(onload_device=torch.device("cpu"), offload_device=torch.device("cpu"), offload_type="block_level",
-                                      num_blocks_per_group=1, use_stream=False)
-        pipe = StableDiffusionXLImg2ImgPipeline(vae=shell, text_encoder=None, text_encoder_2=None, tokenizer=None, tokenizer_2=None,
-                                                unet=unet, scheduler=EulerDiscreteScheduler(), add_watermarker=False)
-        self.assertEqual({p.device.type for p in shell.parameters()}, {"meta"})
-        self.assertEqual(pipe._execution_device.type, "cpu")
-        self.assertIsNotNone(pipe.vae.config.scaling_factor)
+        self.isolated("test_pipeline_accepts_config_only_vae")
+
+
+class IsolationTest(unittest.TestCase):
+    """隔离本身的规则。用自造子进程，不需要推理库。"""
+
+    def outcome(self, code, found=True, timeout_s=60):
+        result, case = unittest.TestResult(), InterfaceTest("test_signatures")
+        case.timeout_s = timeout_s
+        with mock.patch.object(importlib.util, "find_spec", side_effect=lambda name: object() if found is True or name in found else None), \
+                mock.patch(f"{__name__}.interface_command", return_value=[sys.executable, "-B", "-c", code]) as command:
+            case.run(result)
+        self.assertEqual(result.testsRun, 1)
+        return {"skipped": len(result.skipped), "failed": len(result.failures) + len(result.errors), "started": command.call_count}
+
+    @staticmethod
+    def child(body):
+        return f"import unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n        {body}\nunittest.main()"
+
+    def test_only_a_missing_library_skips(self):
+        for found in ((), ("torch",), ("diffusers",)):
+            with self.subTest(found=found):
+                self.assertEqual(self.outcome("", found), {"skipped": 1, "failed": 0, "started": 0})
+        self.assertEqual(self.outcome(self.child("pass")), {"skipped": 0, "failed": 0, "started": 1})
+
+    def test_everything_else_fails(self):
+        cases = {
+            "断言不符": self.child("self.fail()"),
+            "库已安装但导入失败": self.child("raise ImportError('broken')"),
+            "子进程自行跳过": self.child("self.skipTest('no')"),
+            "一项都没跑": "import unittest; unittest.main(argv=['x'], exit=False)",
+            "没有任何输出": "",
+            "中途崩溃": "import os; os._exit(139)",
+            "通过后在退出时崩溃": self.child("pass").replace("unittest.main()", "unittest.main(exit=False)\nimport os; os._exit(3)"),
+        }
+        for name, code in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.outcome(code), {"skipped": 0, "failed": 1, "started": 1})
+        with self.subTest("超时"):
+            self.assertEqual(self.outcome("import time; time.sleep(60)", timeout_s=1), {"skipped": 0, "failed": 1, "started": 1})
+
+    def test_parent_modules_do_not_import_inference_libraries(self):
+        """在全新进程里载入两份测试和全部 PM 模块。运行期间的情况由 tearDownModule 核对。"""
+        code = ("import sys\nfrom packages.B.PM import baseline, s0, s0_worker, test_baseline, test_s0, worker\n"
+                f"print(sorted(set({LIBRARIES!r}) & set(sys.modules)))")
+        done = subprocess.run([sys.executable, "-B", "-c", code], cwd=pm.ROOT, capture_output=True, text=True, timeout=120)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "[]"), done.stderr)
 
 
 if __name__ == "__main__":
