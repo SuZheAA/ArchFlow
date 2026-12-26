@@ -9,6 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 import uvicorn
+from sqlalchemy.exc import DatabaseError
 from fastapi.staticfiles import StaticFiles
 
 from .projects import ProjectError
@@ -41,6 +42,8 @@ def main():
                 app = create(args.data)
             else:
                 app = local_app(args.data, "local")
+        except DatabaseError:
+            parser.error("无法访问项目库，请检查占用情况和数据库完整性")
         except ProjectError as exc:
             if str(exc) in {"INVALID_DATABASE", "DATABASE_RECOVERY_REQUIRED", "WAL_REQUIRED"}:
                 parser.error("无法确认项目库或日志模式，已停止启动。请核对专用目录并在新目录验证完整备份")

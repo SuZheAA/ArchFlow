@@ -5,6 +5,7 @@ import sqlite3
 
 import httpx
 import pytest
+from sqlalchemy.exc import DatabaseError
 
 from packages.A.R16b.projects import Projects, ProjectError
 from packages.A.R16b.routes import local_app
@@ -79,7 +80,8 @@ def test_non_sqlite_file_retained(tmp_path):
     db = tmp_path / "archflow.db"
     original = b"not a project database" * 100
     db.write_bytes(original)
-    with pytest.raises(ProjectError, match="INVALID_DATABASE"):
+    # 保留数据库异常类型，调用方据此区别文件损坏和选错库。
+    with pytest.raises(DatabaseError):
         Projects(tmp_path).migrate()
     assert db.read_bytes() == original
 

@@ -51,39 +51,33 @@ def _check_write_target(connection, root):
         return [(r[1], r[3], r[5]) for r in rows] == [
             (name, 1, int(i == 0)) for i, name in enumerate(names)]
 
-    try:
-        if connection.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
-            if connection.execute("PRAGMA page_count").fetchone()[0] or any(root.glob("prj_*")):
-                raise ProjectError("INVALID_DATABASE")
-            if connection.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
-                raise ProjectError("WAL_REQUIRED")
-        tables = {row[0] for row in connection.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'")}
-        # 初次建库中断可留下空 WAL 库，完整回退后只剩空的版本表。
-        if tables <= {"alembic_version"}:
-            if (any(root.glob("prj_*")) or connection.execute("PRAGMA application_id").fetchone()[0]
-                    or connection.execute("PRAGMA user_version").fetchone()[0]
-                    or connection.execute("SELECT 1 FROM sqlite_master WHERE type IN ('view','trigger')").fetchone()):
-                raise ProjectError("INVALID_DATABASE")
-            if not tables:
-                if connection.execute("SELECT 1 FROM sqlite_master").fetchone():
-                    raise ProjectError("INVALID_DATABASE")
-                return
-        if ("alembic_version" not in tables
-                or not matches(connection.execute("PRAGMA table_info(alembic_version)"), ["version_num"])):
+    if connection.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+        if connection.execute("PRAGMA page_count").fetchone()[0] or any(root.glob("prj_*")):
             raise ProjectError("INVALID_DATABASE")
-        versions = connection.execute("SELECT version_num FROM alembic_version LIMIT 2").fetchall()
-        if not versions and tables == {"alembic_version"}:
+        if connection.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+            raise ProjectError("WAL_REQUIRED")
+    tables = {row[0] for row in connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'")}
+    # 初次建库中断可留下空 WAL 库，完整回退后只剩空的版本表。
+    if tables <= {"alembic_version"}:
+        if (any(root.glob("prj_*")) or connection.execute("PRAGMA application_id").fetchone()[0]
+                or connection.execute("PRAGMA user_version").fetchone()[0]
+                or connection.execute("SELECT 1 FROM sqlite_master WHERE type IN ('view','trigger')").fetchone()):
+            raise ProjectError("INVALID_DATABASE")
+        if not tables:
+            if connection.execute("SELECT 1 FROM sqlite_master").fetchone():
+                raise ProjectError("INVALID_DATABASE")
             return
-        names = ["project_id", "owner", "name", "status", "created_at", "updated_at"]
-        if ("projects" not in tables or len(versions) != 1 or not versions[0][0]
-                or not matches(connection.execute("PRAGMA table_info(projects)"), names)):
-            raise ProjectError("INVALID_DATABASE")
-    except sqlite3.DatabaseError as exc:
-        code = getattr(exc, "sqlite_errorcode", 0) & 255
-        if code in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
-            raise ProjectError("INVALID_DATABASE") from exc
-        raise
+    if ("alembic_version" not in tables
+            or not matches(connection.execute("PRAGMA table_info(alembic_version)"), ["version_num"])):
+        raise ProjectError("INVALID_DATABASE")
+    versions = connection.execute("SELECT version_num FROM alembic_version LIMIT 2").fetchall()
+    if not versions and tables == {"alembic_version"}:
+        return
+    names = ["project_id", "owner", "name", "status", "created_at", "updated_at"]
+    if ("projects" not in tables or len(versions) != 1 or not versions[0][0]
+            or not matches(connection.execute("PRAGMA table_info(projects)"), names)):
+        raise ProjectError("INVALID_DATABASE")
 
 
 class Projects:
