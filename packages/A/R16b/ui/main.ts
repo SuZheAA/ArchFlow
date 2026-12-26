@@ -8,6 +8,8 @@ const api = "/api/projects";
 async function request<T>(method: string, path = "", data?: object): Promise<T> {
   const res = await fetch(api + path, { method, cache: "no-store",
     headers: {"Content-Type":"application/json"}, body: data && JSON.stringify(data) });
+  if (res.status === 503 && (await res.json().catch(() => null))?.detail === "DATABASE_BUSY")
+    throw Error("项目库正被占用。请稍后刷新，先核对操作结果，再决定是否重试。");
   if (res.status === 409) {
     const detail = (await res.json()).detail;
     if (detail === "DATABASE_RECOVERY_REQUIRED" || detail === "INVALID_DATABASE")

@@ -12,6 +12,7 @@ type Config = Job["run"]["request"] & {
   settings:{name:string; source:string; value:number|string}[]};
 type State = {assets:Asset[]; jobs:Job[]; templates:Snapshot[]; capabilities:{capability_id:string}[]};
 const messages: Record<string,string> = {
+  DATABASE_BUSY:"项目库正被占用。请稍后刷新，先核对操作结果，再决定是否重试。",
   PRESET_NO_SPACE:"配置保存未确认。请检查数据盘剩余空间，刷新后核对已存配置。",
   PRESET_IO_FAILED:"配置保存未确认。请检查数据目录的写入权限和磁盘状态，刷新后核对。",
   AUTH_DENIED:"本地授权缺失、已过期或已撤销。", IMAGE_CORRUPT:"图像损坏，无法完整解码。",
