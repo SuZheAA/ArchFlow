@@ -14,6 +14,13 @@ MIGRATIONS = Path(__file__).resolve().parent / "migrations"
 ADAPTERS = {"rhino": rhino.adapt, "sketchup": sketchup.adapt}
 
 
+class AssetDigestMismatch(ProjectError):
+    """仅标识归档层读取的具体资产，区别于视图登记或配置摘要错误。"""
+    def __init__(self, aid):
+        super().__init__("DIGEST_MISMATCH")
+        self.asset_id = aid
+
+
 class SourceArchive(Archive):
     def view(self, pid, vid):
         read_scope(self.ws, pid, "files")
@@ -75,7 +82,12 @@ class SourceArchive(Archive):
         return view
 
     def read(self, pid, aid):
-        row, data = super().read(pid, aid)
+        try:
+            row, data = super().read(pid, aid)
+        except ProjectError as exc:
+            if str(exc) == "DIGEST_MISMATCH":
+                raise AssetDigestMismatch(aid) from exc
+            raise
         if row["role"] == "original":
             return row, data
         if row["role"] == "output":

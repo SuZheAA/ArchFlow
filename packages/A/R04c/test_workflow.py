@@ -154,6 +154,77 @@ def test_cross_project_stale_key_and_changed_bytes(tmp_path):
         flow.submit(pid, key, "two")
 
 
+@pytest.mark.parametrize("case", ["RH-P", "SU-O"])
+def test_repaired_normalized_input_needs_explicit_retry(tmp_path, case):
+    flow, pid = project(tmp_path)
+    view, brief, key = ready(flow, pid, case)
+    record, created = flow.submit(pid, key, "same")
+    rid = record["run"]["run_id"]
+    assert created
+    path = flow.archive.ws.scope(pid, "files") / view["normalization"]["asset_id"]
+    intact = path.read_bytes()
+    path.write_bytes(intact[:-1] + bytes([intact[-1] ^ 1]))
+    with pytest.raises(ProjectError, match="DIGEST_MISMATCH"):
+        flow.execute(pid, key, rid, 1)
+    jobs = w.Jobs(flow.archive.ws)
+    failed = jobs.read(pid, rid)
+    first = failed["run"]["attempts"][0]
+    error = first["error"]
+    assert error["code"] == "DIGEST_MISMATCH" and error["stage"] == "load"
+    assert error["retryable"] and failed["output"] is None
+    with pytest.raises(ProjectError, match="DIGEST_MISMATCH"):
+        flow.retry(pid, key, rid, 1)
+    assert jobs.read(pid, rid) == failed
+    path.write_bytes(intact)
+    reopened = w.Workflow(flow.archive.ws)
+    assert reopened.submit(pid, key, "same") == (failed, False)
+    other = reopened.configure(pid, brief["design_brief_id"], 1, view["source_view_id"], 77)
+    with pytest.raises(ProjectError, match="SOURCE_MISMATCH"):
+        reopened.retry(pid, other, rid, 1)
+    reopened.retry(pid, key, rid, 1)
+    with pytest.raises(ProjectError, match="STATE_INCONSISTENT"):
+        reopened.retry(pid, key, rid, 1)
+    result = reopened.execute(pid, key, rid, 2)
+    assert len(jobs.list(pid)) == 1
+    assert result["run"]["attempts"][0] == first
+    assert result["run"]["effective_attempt_no"] == 2
+    assert not check_if(reopened, pid, brief, view, result)
+
+
+@pytest.mark.parametrize("damage", ["original", "registry", "revoked", "inference"])
+def test_standard_repair_does_not_override_other_failures(tmp_path, monkeypatch, damage):
+    flow, pid = project(tmp_path)
+    view, _, key = ready(flow, pid, "RH-P")
+    saved, _ = flow.submit(pid, key, "check")
+    rid = saved["run"]["run_id"]
+    if damage == "registry":
+        with flow.archive.ws.store.engine.begin() as db:
+            db.exec_driver_sql("UPDATE source_views SET record='{}' WHERE view_id=?",
+                               (view["source_view_id"],))
+    elif damage == "inference":
+        def fail(*args):
+            raise ProjectError("DIGEST_MISMATCH")
+        monkeypatch.setattr(w, "simulate", fail)
+    else:
+        aid = view["asset_id"] if damage == "original" else view["normalization"]["asset_id"]
+        path = flow.archive.ws.scope(pid, "files") / aid
+        intact = path.read_bytes()
+        path.write_bytes(b"damaged")
+    with pytest.raises(ProjectError, match="DIGEST_MISMATCH"):
+        flow.execute(pid, key, rid, 1)
+    jobs = w.Jobs(flow.archive.ws)
+    failed = jobs.read(pid, rid)
+    if damage in ("original", "revoked"):
+        path.write_bytes(intact)
+    if damage == "revoked":
+        flow.archive.revoke(pid, view["asset_id"])
+    else:
+        assert not failed["run"]["attempts"][0]["error"]["retryable"]
+    with pytest.raises(ProjectError, match="AUTH_DENIED" if damage == "revoked" else None):
+        flow.retry(pid, key, rid, 1)
+    assert jobs.read(pid, rid) == failed
+
+
 def test_transaction_rolls_back(tmp_path):
     from sqlalchemy.exc import IntegrityError
     flow, pid = project(tmp_path)
