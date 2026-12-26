@@ -141,6 +141,9 @@ class Projects:
             # Linux 的日志在 lstat 时若正好被解除链接，可见 0 个目录项。
             if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
                 raise ProjectError("INVALID_DATABASE")
+            # 本项目使用 WAL。打开误选库前拒绝非空回滚日志，防止 SQLite 自动恢复并改写它。
+            if check.name == "archflow.db-journal" and info.st_nlink and info.st_size:
+                raise ProjectError("INVALID_DATABASE")
             if check == db and info.st_nlink:
                 size = info.st_size
             if check.name == "archflow.db-wal" and info.st_nlink and info.st_size:
