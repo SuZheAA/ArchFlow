@@ -11,7 +11,7 @@ import time
 import uvicorn
 
 from .preview import Preview, application
-from .test_preview import panel, ready
+from .test_attempt_preview import panel, ready
 
 
 def check(root):
