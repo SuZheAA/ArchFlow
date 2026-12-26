@@ -198,7 +198,7 @@ def create(root):
             if run["status"] != "running" or len(run["attempts"]) != body.expected:
                 raise ProjectError("STATE_INCONSISTENT")
             return ledger.receive(pid, rid, body.expected, token_hex(12),
-                                  error=jobs.failure("TIMEOUT", "已确认本机模拟中断"))
+                                  error=jobs.failure("INTERRUPTED", "已确认本机模拟中断"))
 
     app.include_router(api)
     return app

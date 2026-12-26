@@ -32,6 +32,7 @@ def test_http_boundary(desk):
 def test_retry_requires_original_prompt(desk, monkeypatch):
     client, root, body, _ = desk
     failed = client.post(root + "/jobs", json=dict(body, demonstrate_timeout=True)).json()["run"]
+    assert failed["attempts"][-1]["error"]["code"] == "TIMEOUT"
     path = root + "/jobs/" + failed["run_id"]
     original = adapters.prepare
 
@@ -54,7 +55,11 @@ def test_recover_before_archive(desk, tmp_path):
     archive = {"archive": True, "expected": project["updated_at"]}
     assert client.patch(root, json=archive).status_code == 423
     assert client.post(path, json={"expected": 2}).status_code == 409
-    assert client.post(path, json={"expected": 1}).json()["run"]["status"] == "failed"
+    run = client.post(path, json={"expected": 1}).json()["run"]
+    assert run["status"] == "failed"
+    error = run["attempts"][-1]["error"]
+    assert error["code"] == "INTERRUPTED" and error["retryable"] is True
+    assert ledger.read(project["project_id"], run["run_id"])["run"] == run
     assert client.post(path, json={"expected": 1}).status_code == 409
     assert client.patch(root, json=archive).status_code == 200
 
