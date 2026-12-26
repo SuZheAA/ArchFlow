@@ -125,6 +125,7 @@ class Workflow:
         return self._bound(pid, key).retry(pid, rid, expected)
 
     def execute(self, pid, key, rid, number):
+        self.archive.ws.store.require_write()
         # 先绑定已存请求和尝试，错误调用不得把别人的任务标成失败。
         request = self.configs._stored(pid, key)["request"]
         jobs = _BoundJobs(self.configs, key, request)
