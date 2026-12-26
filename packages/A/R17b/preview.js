@@ -32,7 +32,29 @@ const figures = ['original','output'].map(id => {
   };
 });
 const slot=$('slot'), attempt=$('attempt'), retry=$('retry'), status=$('status');
+let menuEpoch=0;
+async function labelVersions(id, version) {
+  const epoch=menuEpoch;
+  function label(option, value) {
+    if (typeof value==='string' && /^[a-f0-9]{64}$/.test(value))
+      option.textContent='任务 '+(option.index+1)+' · '+value.slice(0,8);
+  }
+  label(slot.options[Number(id)],version);
+  for (const option of slot.options) {
+    if (option.value===id) continue;
+    if (menuEpoch!==epoch) return;
+    try {
+      const other=await (await api(option.value)).json();
+      if (menuEpoch!==epoch) return;
+      label(option,other.version);
+    } catch {
+      // A denied record keeps its neutral task number.
+    }
+  }
+}
 function clear() {
+  ++menuEpoch;
+  for (const option of slot.options) option.textContent='任务 '+(option.index+1);
   figures.forEach(f=>f.reset());
   $('output').querySelector('span').hidden=false;
   $('detail').textContent='';
@@ -82,9 +104,11 @@ async function load(mode) {
       $('brief').textContent=data.brief_version==null?'未提供':'v'+data.brief_version;
       $('model').textContent=data.model?
         [data.model.model_id,data.model.revision].filter(Boolean).join(' · '):'未提供';
-      $('settings').textContent=data.settings?.map(s=>
-        (s.name==='seed'?'种子':s.name)+' '+s.value).join(' · ') || '未提供';
+      $('settings').textContent=Array.isArray(data.settings)
+        ? data.settings.map(s=>(s.name==='seed'?'种子':s.name)+' '+s.value).join(' · ') || '无参数'
+        : '未提供';
       $('snapshot').hidden=false;
+      void labelVersions(id,data.version);
     }
     status.textContent=[data.archived?'已归档 · 只读':data.stale?'配置已换版 · 只读':null,'尝试 #'+row.number,labels[row.status],row.error,
       data.effective?'有效结果 #'+data.effective:'暂无有效结果',
