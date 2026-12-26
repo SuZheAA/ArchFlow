@@ -33,8 +33,13 @@ SOURCES = ("packages/B/PM/baseline.py", "packages/B/PM/worker.py", "packages/B/E
            "packages/B/PW/check_weights.py", "packages/B/PE/env_fingerprint.py")
 RESERVATIONS = ROOT / "docs/management/Sprint-Reservations.csv"
 PLANS = {"idle": {"idle_count": 30, "interval_ms": 1000}, "rehearsal": {"idle_count": 5, "interval_ms": 100}}
+GPU = pe.PROFILES["windows-gpu"]
+DEVICE, OPERATOR = GPU["gpu_name"], "A"  # 预约表“设备”“操作人”两列的约定写法
 MIN_FREE_MIB = 3103  # PX 第二节推算的去噪权重驻留量，不含激活值。低于它一定不够，高于它也不保证够
 MAX_GAP_MS = 3000  # 初始设定，待本机数据校准
+ROUNDING_MIB = 2  # nvidia-smi 各项分别取整，已用加空闲可能比总量多出的误差
+READ_TIMEOUT_S = 30
+MARGIN_S = 1  # created_at 只到秒，预约覆盖按多算一秒核对
 SPILL_STEP_RATIO, SPILL_USED_PCT, SPILL_SAMPLES = 3, 98, 3  # 前两项取自 PX 第二节，“持续”按连续 3 次采样计
 STARTUP_S, HEARTBEAT_S = 60, 60
 READINGS = ("used_mib", "free_mib", "total_mib", "utilization_pct")
@@ -45,7 +50,7 @@ UTC = "%Y-%m-%dT%H:%M:%SZ"
 
 # ---------- 前置条件 ----------
 
-def slot(rows: list[dict], now: datetime, seconds: int) -> dict:
+def slot(rows: list[dict], now: datetime, seconds: int, env_ref: str) -> dict:
     """返回覆盖本次采样的 PM 独占预约。表头见 Sprint-Reservations.csv。"""
     end, active = now + timedelta(seconds=seconds), []
     for row in rows:
@@ -61,7 +66,14 @@ def slot(rows: list[dict], now: datetime, seconds: int) -> dict:
     row, start, stop = active[0]
     if row["工作包"] != "PM" or row["独占"] != "是" or start > now or stop < end:
         raise ValueError("当前预约不是 PM 独占，或没有覆盖整个采样时段")
-    return {"start": start.astimezone(timezone.utc).strftime(UTC), "end": stop.astimezone(timezone.utc).strftime(UTC)}
+    if row["设备"] != DEVICE or row["操作人"] != OPERATOR:
+        raise ValueError(f"预约的设备须为 {DEVICE}，操作人须为 {OPERATOR}")
+    if row["环境摘要"] not in ("", env_ref):
+        raise ValueError("预约的环境摘要与 PE 回执的 env_ref 不同")
+    # 开始向后取整到秒，结束向前取整，记录里的时段不会比预约更宽
+    start = start.astimezone(timezone.utc) + timedelta(microseconds=-start.microsecond % 1_000_000)
+    return {"device": DEVICE, "operator": OPERATOR, "env_ref": row["环境摘要"] or None, "start": start.strftime(UTC),
+            "end": stop.astimezone(timezone.utc).strftime(UTC)}
 
 
 def bindings(pe_path: Path, pw_path: Path) -> dict:
@@ -74,10 +86,10 @@ def bindings(pe_path: Path, pw_path: Path) -> dict:
 
 # ---------- 采集 ----------
 
-def read_gpu() -> dict:
+def read_gpu(timeout: float = READ_TIMEOUT_S) -> dict:
     """不查询进程名、UUID 和序列号。读取失败记为空值，不中断。"""
     code, out = pe.run(["nvidia-smi", "--id=0", "--query-gpu=memory.used,memory.free,memory.total,utilization.gpu",
-                        "--format=csv,noheader,nounits"], 30)
+                        "--format=csv,noheader,nounits"], timeout)
     parts = [pe.number(part) for part in out.strip().split(",")] if code == 0 else []
     if len(parts) != 4 or None in parts:
         parts = [None] * 4
@@ -87,26 +99,39 @@ def read_gpu() -> dict:
 class Sampler:
     """在父进程按固定间隔读取设备总占用，子进程卡死或崩溃时仍能留下数据。"""
 
-    def __init__(self, read, interval_ms):
-        self.read, self.interval, self.begun = read, interval_ms / 1000, time.monotonic()
+    def __init__(self, read, interval_ms, budget_s=None):
+        """budget_s 是从现在起最多可采集的秒数。到时停止，进行中的读取也按剩余时间限时。"""
+        self.read, self.interval, self.begun, self.budget = read, interval_ms / 1000, time.perf_counter(), budget_s
         self.where, self.rows, self.stopped = (None, None), [], threading.Event()
 
     def take(self):
-        before, at = self.where, time.monotonic()
-        reading = self.read()
+        before, at = self.where, time.perf_counter()
+        reading = self.read() if self.budget is None else self.read(min(READ_TIMEOUT_S, self.left()))
+        done = time.perf_counter()
         run, stage = before if before == self.where else (None, None)  # 读取期间换了阶段，不归入任何一个
-        self.rows.append({"at_ms": int((at - self.begun) * 1000), "run": run, "stage": stage, **reading})
+        self.rows.append({"at_ms": int((at - self.begun) * 1000), "done_ms": int((done - self.begun) * 1000), "run": run, "stage": stage, **reading})
         return at
+
+    def left(self):
+        return self.begun + self.budget - time.perf_counter()
+
+    def pause(self, at):
+        """等满一个间隔。系统定时器可能提前唤醒，所以要循环。"""
+        while (left := at + self.interval - time.perf_counter()) > 0 and not self.stopped.wait(left):
+            pass
 
     def loop(self):
         while not self.stopped.is_set():
-            self.stopped.wait(max(0.0, self.take() + self.interval - time.monotonic()))
+            self.pause(self.take())
 
     def count(self, number):
+        self.stopped.clear()
         for index in range(number):
+            if self.budget is not None and self.left() <= 0:
+                break
             at = self.take()
             if index + 1 < number:
-                time.sleep(max(0.0, at + self.interval - time.monotonic()))
+                self.pause(at)
         rows, self.rows = self.rows, []
         return rows
 
@@ -267,9 +292,12 @@ def build(kind: str, facts: dict, created: datetime, bound: dict | None = None) 
             **bound, "sources": source_digests(), "conclusion": conclusion, "checks": checks, "summary": summary, "facts": facts}
 
 
-def record_idle(bound: dict, reservation: dict, created: datetime) -> dict:
-    plan = PLANS["idle"]
-    idle = Sampler(read_gpu, plan["interval_ms"]).count(plan["idle_count"])
+def record_idle(bound: dict, reservation: dict) -> dict:
+    plan, created = PLANS["idle"], datetime.now(timezone.utc)
+    end = datetime.strptime(reservation["end"], UTC).replace(tzinfo=timezone.utc)
+    # 再留一个余量，供终止超时的 nvidia-smi
+    budget = (end - created).total_seconds() - 2 * MARGIN_S
+    idle = Sampler(read_gpu, plan["interval_ms"], budget).count(plan["idle_count"])
     return build("idle", {"reservation": reservation, "idle": idle, "runs": [], "samples": [], "idle_after": []}, created, bound)
 
 
@@ -320,20 +348,24 @@ def moment(value, what) -> datetime:
         raise Malformed(f"记录结构无效：{what}") from None
 
 
-def check_samples(items, what, inside=False):
+def check_samples(items, what, interval_ms, inside=False):
+    """采集端保证间隔不短于设定值，读取依次进行。更密或重叠的时间只能是改过的。"""
     need(isinstance(items, list), what)
-    last = -1
+    earliest, last_done = 0, 0
     for item in items:
-        keys(item, ("at_ms", "run", "stage", *READINGS), what)
-        need(natural(item["at_ms"]) and item["at_ms"] >= last, f"{what} at_ms")
-        last = item["at_ms"]
+        keys(item, ("at_ms", "done_ms", "run", "stage", *READINGS), what)
+        at, done = item["at_ms"], item["done_ms"]
+        need(natural(at) and natural(done) and max(earliest, last_done) <= at <= done, f"{what} 采样时间")
+        earliest, last_done = at + interval_ms - 1, done  # 取整到毫秒，差值可能少 1
         place = (item["run"], item["stage"])
         need(place == (None, None) or inside and place[0] in RUNS and place[1] in STAGES, f"{what} 所属阶段")
         values = [item[name] for name in READINGS]
         if values != [None] * 4:
             need(all(map(natural, values)), f"{what} 读数须为非负整数")
             used, free, total, busy = values
-            need(max(used, free) <= total and busy <= 100, f"{what} 读数范围")
+            need(total == GPU["gpu_total_mib"], f"{what} 显存总量须与 PE 期望值相同")
+            # 驱动会预留一部分，所以合计可以小于总量，不能大于总量
+            need(used + free <= total + ROUNDING_MIB and max(used, free) <= total and busy <= 100, f"{what} 读数互相矛盾")
 
 
 def check_run(run, position):
@@ -374,9 +406,11 @@ def check_shape(record: dict) -> None:
     keys(record["sources"], SOURCES, "sources")
     need(all(map(digest, record["sources"].values())), "sources 摘要")
     keys(facts, ("reservation", "idle", "runs", "samples", "idle_after"), "facts")
-    check_samples(facts["idle"], "idle")
-    check_samples(facts["samples"], "samples", inside=True)
-    check_samples(facts["idle_after"], "idle_after")
+    interval = PLANS[kind]["interval_ms"]
+    for name in ("idle", "samples", "idle_after"):
+        check_samples(facts[name], name, interval, inside=name == "samples")
+    parts = [facts[name] for name in ("idle", "samples", "idle_after") if facts[name]]
+    need(all(a[-1]["done_ms"] <= b[0]["at_ms"] for a, b in zip(parts, parts[1:])), "三段采样的先后顺序")
     need(isinstance(facts["runs"], list) and len(facts["runs"]) <= len(RUNS), "runs")
     for position, run in enumerate(facts["runs"]):
         check_run(run, position)
@@ -388,9 +422,13 @@ def check_shape(record: dict) -> None:
     need(isinstance(env_ref, str) and env_ref.startswith("env:") and digest(env_ref[4:]), "env_ref")
     need(digest(record["pw_sha256"]), "pw_sha256")
     need(not (facts["runs"] or facts["samples"] or facts["idle_after"]), "空载记录不得含运行数据")
-    keys(facts["reservation"], ("start", "end"), "reservation")
-    start, end = (moment(facts["reservation"][name], f"reservation {name}") for name in ("start", "end"))
-    need(start <= created < end, "采集时间不在预约时段内")
+    booked = facts["reservation"]
+    keys(booked, ("device", "operator", "env_ref", "start", "end"), "reservation")
+    need((booked["device"], booked["operator"]) == (DEVICE, OPERATOR), "预约的设备或操作人")
+    need(booked["env_ref"] in (None, env_ref), "预约的环境摘要与 env_ref 不同")
+    start, end = (moment(booked[name], f"reservation {name}") for name in ("start", "end"))
+    spent = timedelta(milliseconds=facts["idle"][-1]["done_ms"] if facts["idle"] else 0)
+    need(start <= created and created + spent + timedelta(seconds=MARGIN_S) <= end, "采集时间超出预约时段")
 
 
 def verify(record, bound: dict | None = None) -> list[str]:
@@ -409,7 +447,7 @@ def verify(record, bound: dict | None = None) -> list[str]:
         return problems
     except Malformed as error:
         return [str(error)]
-    except (KeyError, TypeError, AttributeError, ValueError):
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
         return ["记录结构不完整，无法复算"]
 
 
@@ -444,18 +482,18 @@ def main(argv=None) -> int:
             if out.exists() or any((parent / ".git").exists() for parent in out.parents):
                 raise ValueError("记录须是新文件，并放在仓库之外")
             if args.command == "idle":
-                now, plan = datetime.now(timezone.utc), PLANS["idle"]
-                bound = bindings(args.pe, args.pw)
+                plan, bound = PLANS["idle"], bindings(args.pe, args.pw)
                 with args.reservations.open(encoding="utf-8-sig", newline="") as handle:
-                    reservation = slot(list(csv.DictReader(handle)), now, plan["idle_count"] * plan["interval_ms"] // 1000 + 30)
-                record = record_idle(bound, reservation, now)
+                    rows = list(csv.DictReader(handle))
+                seconds = plan["idle_count"] * plan["interval_ms"] // 1000 + READ_TIMEOUT_S
+                record = record_idle(bound, slot(rows, datetime.now(timezone.utc), seconds, bound["env_ref"]))
             else:
                 record = record_rehearsal()
             problems = verify(record)
             if problems:
                 raise ValueError("新记录未通过自检：" + "；".join(problems))
             pe.write_receipt(record, out)
-    except (ValueError, OSError, KeyError, TypeError, RecursionError) as error:
+    except (ValueError, OSError, KeyError, TypeError, OverflowError, RecursionError) as error:
         print(f"拒绝执行：{error if type(error) is ValueError else type(error).__name__}", file=sys.stderr)
         return 2
     for item in record["checks"]:

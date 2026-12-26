@@ -4,6 +4,7 @@ import copy
 import io
 import json
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,11 +17,11 @@ from packages.B.PW.test_check_weights import windows_facts
 
 NOW = datetime(2027, 1, 14, 2, 0, tzinfo=timezone.utc)
 BOUND = {"env_ref": "env:" + "a" * 64, "pw_sha256": "b" * 64}
-SLOT = {"start": "2027-01-14T01:00:00Z", "end": "2027-01-14T03:00:00Z"}
+SLOT = {"device": pm.DEVICE, "operator": "A", "env_ref": None, "start": "2027-01-14T01:00:00Z", "end": "2027-01-14T03:00:00Z"}
 
 
 def sample(at, used=500, run=None, stage=None, busy=0):
-    return {"at_ms": at, "run": run, "stage": stage, "used_mib": used, "free_mib": 8188 - used, "total_mib": 8188,
+    return {"at_ms": at, "done_ms": at + 50, "run": run, "stage": stage, "used_mib": used, "free_mib": 8188 - used, "total_mib": 8188,
             "utilization_pct": busy}
 
 
@@ -36,13 +37,18 @@ def rehearsal_facts():
             if not reused:
                 samples += [sample(1000 * (len(samples) + k), 4000 if name == "denoise" else 900, run, name) for k in range(4)]
         runs.append({"run": run, "stages": stages, "step_us": [500_000] * pm.STEPS, "failure": None})
-    idle = [sample(100 * k) for k in range(5)]
-    return {"reservation": None, "idle": idle, "runs": runs, "samples": samples, "idle_after": copy.deepcopy(idle)}
+    for item in samples:  # 接在空载采样之后
+        item.update(at_ms=item["at_ms"] + 1000, done_ms=item["done_ms"] + 1000)
+    return {"reservation": None, "idle": [sample(100 * k) for k in range(5)], "runs": runs, "samples": samples,
+            "idle_after": [sample(100_000 + 100 * k) for k in range(5)]}
 
 
-def idle_record(**change):
+def idle_record(edit=lambda rows: None, slot=(), created=NOW, **change):
+    """edit 改动事实之后再生成汇总和结论，相当于篡改者重建了整份记录。"""
     idle = [sample(1000 * k, **change) for k in range(30)]
-    return pm.build("idle", {"reservation": SLOT, "idle": idle, "runs": [], "samples": [], "idle_after": []}, NOW, BOUND)
+    edit(idle)
+    facts = {"reservation": {**SLOT, **dict(slot)}, "idle": idle, "runs": [], "samples": [], "idle_after": []}
+    return pm.build("idle", facts, created, BOUND)
 
 
 def statuses(record):
@@ -76,6 +82,29 @@ class MeterTest(unittest.TestCase):
         self.assertEqual((told[-1][0], told[-1][1]["kind"], told[-1][1]["allocated"]), ("failed", "host_oom", 7))
         self.assertNotIn("someone", str(told))
 
+    def test_failure_before_work_and_while_reading_peaks(self):
+        """起始同步、清零或收尾读数失败时，也要报告阶段和类别。清零之前的峰值属于上一阶段，须留空。"""
+        for broken, us, allocated in (("synchronize", None, None), ("reset_peak_memory_stats", None, None),
+                                      ("max_memory_reserved", 1, None)):
+            with self.subTest(broken):
+                told, ticks = [], iter(range(0, 10_000, 1000))
+
+                class Device:
+                    def __getattr__(self, name):
+                        def call():
+                            if name == broken:
+                                raise worker.OutOfMemoryError("/home/someone")
+                            return 7
+                        return call
+
+                meter = worker.Meter(Device(), lambda name, /, **body: told.append((name, body)), lambda: next(ticks))
+                with self.assertRaises(worker.OutOfMemoryError), meter.stage("cold", "text"):
+                    pass
+                self.assertEqual([name for name, _ in told], ["begin", "failed"])
+                body = told[-1][1]
+                self.assertEqual((body["stage"], body["kind"], body["allocated"]), ("text", "cuda_oom", allocated))
+                self.assertEqual(body["us"] is None, us is None)
+
 
 class RehearsalTest(unittest.TestCase):
     def test_complete(self):
@@ -90,7 +119,7 @@ class RehearsalTest(unittest.TestCase):
     def test_faults(self):
         """每种失败都留下类别、阶段和已完成的部分，而且记录仍可复算。"""
         cases = [("cuda_oom", "cuda_oom", True), ("host_oom", "host_oom", True), ("numeric", "numeric", True),
-                 ("blank_output", "blank_output", True), ("crash", "crash", True), ("exit", "crash", False), ("hang", "hang", False)]
+                 ("blank_output", "blank_output", True), ("crash", "crash", True), ("sync_oom", "cuda_oom", False), ("exit", "crash", False), ("hang", "hang", False)]
         for fault, kind, measured in cases:
             with self.subTest(fault):
                 record = pm.record_rehearsal({"kind": fault, "run": "warm", "stage": "decode"}, heartbeat_s=5)
@@ -142,7 +171,7 @@ class JudgeTest(unittest.TestCase):
 
     def test_gaps_and_missing_parts(self):
         def gap(facts):
-            for item in facts["samples"][10:]:
+            for item in facts["samples"][10:]:  # 只测判定，不经过结构检查
                 item["at_ms"] += pm.MAX_GAP_MS
 
         for name, change in {"采样中断": gap, "没有采样": lambda f: f["samples"].clear(), "缺热复验": lambda f: f["runs"].pop(),
@@ -183,7 +212,7 @@ class VerifyTest(unittest.TestCase):
             "来源": put("sources", "packages/B/PM/worker.py", "0" * 64), "绑定真实回执": put("env_ref", BOUND["env_ref"]),
             "负占用": put("facts", "idle", 0, "used_mib", -1), "布尔占用率": put("facts", "idle", 0, "utilization_pct", True),
             "小数": put("facts", "idle", 0, "free_mib", 1.5), "占用超总量": put("facts", "idle", 0, "used_mib", 9000),
-            "部分读数为空": put("facts", "idle", 0, "used_mib", None), "时间倒退": put("facts", "samples", 0, "at_ms", 10**9),
+            "部分读数为空": put("facts", "idle", 0, "used_mib", None), "时间倒退": put("facts", "samples", 1, "at_ms", 0),
             "未知阶段": put("facts", "samples", 0, "stage", "train"), "已分配大于保留": put(*cold, "stages", 0, "allocated", 201),
             "步时超过阶段": put(*cold, "step_us", 0, 10**8), "冷启动沿用": put(*cold, "stages", 1, "status", "reused"),
             "隐去失败": put(*cold, "stages", 6, "status", "failed"), "虚报失败": put(*cold, "failure", {"kind": "hang", "stage": "text"}),
@@ -224,6 +253,45 @@ class VerifyTest(unittest.TestCase):
         for change in ({"created_at": "2027-01-14T03:00:00Z"}, {"env_ref": None}, {"synthetic": True}):
             self.assertTrue(pm.verify({**record, **change}))
 
+    def test_rebuilt_idle_contradictions(self):
+        """改动事实后重建汇总和结论，仍须拒绝。前四项是 A 在 867ebf9 上复现的探针。"""
+        def each(**values):
+            return lambda rows: [row.update(values) for row in rows]
+
+        def one(index, **values):
+            return lambda rows: rows[index].update(values)
+
+        def squeeze(rows):
+            for index, row in enumerate(rows):
+                row.update(at_ms=998 * index, done_ms=998 * index)
+
+        cases = {
+            "时间全为 0": {"edit": each(at_ms=0, done_ms=0)}, "已用加空闲超过总量": {"edit": one(3, used_mib=7000, free_mib=7000)},
+            "总量中途改变": {"edit": one(9, total_mib=9000)}, "预约只剩 1 秒": {"slot": {"end": "2027-01-14T02:00:01Z"}},
+            "总量全部改变": {"edit": each(total_mib=9000)}, "超出取整误差": {"edit": one(0, used_mib=500, free_mib=7691)},
+            "间隔偏短": {"edit": squeeze}, "读取重叠": {"edit": one(4, done_ms=5001)}, "结束早于开始": {"edit": one(4, done_ms=3999)},
+            "缺完成时间": {"edit": lambda rows: rows[0].pop("done_ms")}, "数值过大": {"edit": one(29, done_ms=10**30)},
+            "差 1 秒覆盖": {"slot": {"end": "2027-01-14T02:00:30Z"}}, "早于预约": {"slot": {"start": "2027-01-14T02:00:01Z"}},
+            "他人设备": {"slot": {"device": "NVIDIA GeForce RTX 4090"}}, "设备为空": {"slot": {"device": ""}},
+            "他人操作": {"slot": {"operator": "B"}}, "他环境": {"slot": {"env_ref": "env:" + "c" * 64}},
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.assertTrue(pm.verify(idle_record(**change)))
+        allowed = {
+            "驱动预留 230 MiB": {"edit": each(used_mib=500, free_mib=7458)}, "取整误差": {"edit": one(0, used_mib=500, free_mib=7690)},
+            "刚好覆盖": {"slot": {"end": "2027-01-14T02:00:31Z"}}, "环境相同": {"slot": {"env_ref": BOUND["env_ref"]}},
+        }
+        for name, change in allowed.items():
+            with self.subTest(name):
+                record = idle_record(**change)
+                self.assertEqual((pm.verify(record), record["conclusion"]), ([], "ready"))
+
+    def test_rebuilt_rehearsal_order(self):
+        facts = rehearsal_facts()
+        facts["idle_after"] = copy.deepcopy(facts["idle"])
+        self.assertTrue(pm.verify(pm.build("rehearsal", facts, NOW)))
+
 
 class GateTest(unittest.TestCase):
     def setUp(self):
@@ -234,17 +302,45 @@ class GateTest(unittest.TestCase):
     def row(self, start=-60, end=60, **change):
         zone = timezone(timedelta(hours=8))
         times = [(NOW + timedelta(minutes=m)).astimezone(zone).isoformat() for m in (start, end)]
-        return {"工作包": "PM", "开始时间含时区": times[0], "结束时间含时区": times[1], "独占": "是", "状态": "已预约", **change}
+        return {"设备": pm.DEVICE, "操作人": "A", "环境摘要": "", "工作包": "PM", "开始时间含时区": times[0], "结束时间含时区": times[1], "独占": "是", "状态": "已预约", **change}
 
     def test_reservation(self):
-        self.assertEqual(pm.slot([self.row()], NOW, 60), {"start": "2027-01-14T01:00:00Z", "end": "2027-01-14T03:00:00Z"})
-        self.assertTrue(pm.slot([self.row(), self.row(工作包="PI", 状态="已取消")], NOW, 60))
+        env = BOUND["env_ref"]
+        self.assertEqual(pm.slot([self.row()], NOW, 60, env), SLOT)
+        self.assertEqual(pm.slot([self.row(环境摘要=env)], NOW, 60, env), {**SLOT, "env_ref": env})
+        self.assertTrue(pm.slot([self.row(), self.row(工作包="PI", 状态="已取消")], NOW, 60, env))
         bad = {"空表": [], "已过": [self.row(-60, -1)], "未到": [self.row(1, 60)], "不够长": [self.row(-60, 0.5)],
                "他包": [self.row(工作包="PI")], "非独占": [self.row(独占="否")], "未确认": [self.row(状态="待定")],
-               "重叠": [self.row(), self.row(工作包="PI")], "无时区": [self.row(开始时间含时区="2027-01-14T01:00:00")]}
+               "重叠": [self.row(), self.row(工作包="PI")], "无时区": [self.row(开始时间含时区="2027-01-14T01:00:00")],
+               "无设备": [self.row(设备="")], "他设备": [self.row(设备="NVIDIA GeForce RTX 4090")], "无操作人": [self.row(操作人="")],
+               "他人": [self.row(操作人="B")], "他环境": [self.row(环境摘要="env:" + "c" * 64)]}
         for name, rows in bad.items():
             with self.subTest(name), self.assertRaises(ValueError):
-                pm.slot(rows, NOW, 60)
+                pm.slot(rows, NOW, 60, env)
+        for name in ("设备", "操作人", "环境摘要"):  # 缺列也不放行
+            row = self.row()
+            del row[name]
+            with self.subTest(name), self.assertRaises(KeyError):
+                pm.slot([row], NOW, 60, env)
+
+    def test_collection_stops_before_reservation_ends(self):
+        """预约快结束时停止采样，进行中的读取也按剩余时间限时。样本不足只能记为数据不全。"""
+        limits = []
+
+        def slow(timeout):
+            limits.append(timeout)
+            time.sleep(min(timeout, 0.3))
+            return {k: v for k, v in sample(0).items() if k in pm.READINGS}
+
+        with mock.patch.dict(pm.PLANS["idle"], interval_ms=200), mock.patch.object(pm, "read_gpu", side_effect=slow):
+            now = datetime.now(timezone.utc)
+            slot = {**SLOT, "start": (now - timedelta(minutes=1)).strftime(pm.UTC), "end": (now + timedelta(seconds=4)).strftime(pm.UTC)}
+            record = pm.record_idle(BOUND, slot)
+            self.assertLess(datetime.now(timezone.utc).strftime(pm.UTC), slot["end"])
+            self.assertEqual((pm.verify(record), record["conclusion"]), ([], "incomplete"))
+        self.assertTrue(0 < len(limits) < 30)
+        self.assertTrue(all(0 < value <= 2 for value in limits))
+        self.assertEqual(limits, sorted(limits, reverse=True))
 
     def run_main(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -266,12 +362,13 @@ class GateTest(unittest.TestCase):
         header = pm.RESERVATIONS.read_text(encoding="utf-8-sig").splitlines()[0]
         now = datetime.now(timezone.utc)
         times = [(now + timedelta(hours=h)).isoformat() for h in (-1, 1)]
-        line = f"RTX 4060,PM,OP-001,{times[0]},{times[1]},是,,,已预约,"
+        line = f"{pm.DEVICE},PM,A,{times[0]},{times[1]},是,{env['env_ref']},,已预约,"
         self.assertEqual(len(line.split(",")), len(header.split(",")))
         args = ("idle", "--pe", pe_path, "--pw", pw_path, "--reservations", table, "--out")
-        with mock.patch.object(pm, "read_gpu", side_effect=lambda: {k: v for k, v in sample(0).items() if k in pm.READINGS}) as gpu, \
+        with mock.patch.object(pm, "read_gpu", side_effect=lambda timeout: {k: v for k, v in sample(0).items() if k in pm.READINGS}) as gpu, \
                 mock.patch.dict(pm.PLANS["idle"], interval_ms=1):
-            for name, receipt, lines in (("无预约", good, [header]), ("PW 未过", {**good, "conclusion": "fail"}, [header, line]),
+            for name, receipt, lines in (("无预约", good, [header]), ("无设备", good, [header, line.removeprefix(pm.DEVICE)]),
+                                         ("PW 未过", {**good, "conclusion": "fail"}, [header, line]),
                                          ("环境不同", {**good, "env_ref": BOUND["env_ref"]}, [header, line])):
                 with self.subTest(name):
                     pw_path.write_text(json.dumps(receipt), encoding="utf-8")

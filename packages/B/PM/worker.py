@@ -58,19 +58,23 @@ class Meter:
     @contextlib.contextmanager
     def stage(self, run, name):
         self.tell("begin", run=run, stage=name)
-        self.device.synchronize()
-        self.device.reset_peak_memory_stats()
-        start = self.clock()
+        start = None
         try:
+            self.device.synchronize()
+            self.device.reset_peak_memory_stats()
+            start = self.clock()
             yield
             self.device.synchronize()
+            result = {"us": (self.clock() - start) // 1000, **self._peaks()}
         except Exception as error:
-            spent, peaks = (self.clock() - start) // 1000, {"allocated": None, "reserved": None}
-            with contextlib.suppress(Exception):  # 设备已出错时，读峰值也可能失败
-                peaks = self._peaks()
-            self.tell("failed", run=run, stage=name, us=spent, kind=classify(error), **peaks)
+            result = {"us": None, "allocated": None, "reserved": None}
+            if start is not None:  # 峰值清零之前就失败时，读到的是上一阶段的峰值，不能记在这里
+                result["us"] = (self.clock() - start) // 1000
+                with contextlib.suppress(Exception):  # 设备已出错时，读峰值也可能失败
+                    result.update(self._peaks())
+            self.tell("failed", run=run, stage=name, kind=classify(error), **result)
             raise
-        self.tell("end", run=run, stage=name, us=(self.clock() - start) // 1000, **self._peaks())
+        self.tell("end", run=run, stage=name, **result)
 
     def steps(self, run, count, work):
         """逐步执行并计时，每步前后都同步。"""
@@ -92,9 +96,11 @@ class FakeDevice:
 
     def __init__(self):
         self.now = self.peak = 0
+        self.broken = False
 
     def synchronize(self):
-        pass
+        if self.broken:
+            raise OutOfMemoryError("模拟 /home/someone/private")
 
     def reset_peak_memory_stats(self):
         self.peak = self.now
@@ -122,6 +128,7 @@ def rehearse(fault: dict) -> None:
                 say("reused", run=run, stage=name)
                 continue
             broken = fault.get("kind") if (fault.get("run"), fault.get("stage")) == (run, name) else None
+            device.broken = broken == "sync_oom"
             with meter.stage(run, name):
                 device.hold(FAKE_MIB[name])
                 trip(broken)
