@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 
 from packages.A.R04c.workflow import Workflow
 from packages.A.R16b.projects import ProjectError, Projects
+from packages.A.R16e.jobs import Jobs
 
 
 class Preview:
@@ -18,12 +19,28 @@ class Preview:
 
     def read(self, number=None, image=None):
         flow, pid = self.flow, self.pid
-        item = flow._bound(pid, self.key).read(pid, self.rid)
+        archived = flow.archive.ws.open(pid)["status"] == "archived"
+        if archived:
+            # 冻结的任务只按原配置、结果和当前授权核对，不要求能再次执行。
+            config = flow.configs._stored(pid, self.key)
+            item = Jobs(flow.archive.ws).read(pid, self.rid)
+            if config["request"] != item["run"]["request"]:
+                raise ProjectError("SOURCE_MISMATCH")
+        else:
+            item = flow._bound(pid, self.key).read(pid, self.rid)
         run = item["run"]
         if (run["project_id"] != pid or run["run_id"] != self.rid
                 or item["mode"] != "simulated"):
             raise ProjectError("SOURCE_MISMATCH")
         view = flow.archive.view(pid, run["request"]["source_view_id"])
+        if archived:
+            normalized, _ = flow.archive.read(pid, run["request"]["input_asset_id"])
+            ref = config["reference"]
+            if (ref["view"] != view or view["normalization"]["asset_id"] != normalized["asset_id"]
+                    or normalized["role"] != "normalized"
+                    or ref["normalized_sha256"] != normalized["sha256"]
+                    or normalized["origin"]["parent_asset_id"] != view["asset_id"]):
+                raise ProjectError("SOURCE_MISMATCH")
         attempts = run["attempts"]
         if number is None:
             number = len(attempts)
@@ -35,7 +52,7 @@ class Preview:
         effective = run["effective_attempt_no"]
         valid = effective == number
         original, raw = flow.archive.read(pid, view["asset_id"])
-        if original["role"] != "original":
+        if original["role"] != "original" or (archived and original["sha256"] != ref["original_sha256"]):
             raise ProjectError("SOURCE_MISMATCH")
         if image == "original":
             return original, raw
@@ -58,11 +75,11 @@ class Preview:
             raise ProjectError("REF_MISSING")
         if valid != (current["status"] == "succeeded"):
             raise ProjectError("STATE_INCONSISTENT")
-        return dict(run=self.rid, host=view["host"]["kind"], projection=view["projection"],
+        return dict(run=self.rid, archived=archived, host=view["host"]["kind"], projection=view["projection"],
                     simulated=True, original=original["pixel_size"],
                     output=output["pixel_size"] if valid else None,
                     selected=number, effective=effective,
-                    retryable=bool(number == len(attempts) and run["status"] == "failed"
+                    retryable=bool(not archived and number == len(attempts) and run["status"] == "failed"
                                    and current["error"] and current["error"]["retryable"]),
                     attempts=[dict(number=a["attempt_no"], status=a["status"],
                                    error=a["error"]["code"] if a["error"] else None,
