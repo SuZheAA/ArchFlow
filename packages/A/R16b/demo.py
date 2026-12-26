@@ -9,8 +9,10 @@ import sys
 from tempfile import TemporaryDirectory
 
 import uvicorn
+from sqlalchemy.exc import DatabaseError
 from fastapi.staticfiles import StaticFiles
 
+from .projects import ProjectError
 from .routes import local_app
 
 
@@ -34,11 +36,18 @@ def main():
         subprocess.run([str(tsc), "--noEmit"], cwd=dest, check=True)
         subprocess.run([which("node"), str(tools / "vite/bin/vite.js"), "build"], cwd=dest, check=True,
                        env=dict(os.environ, VITE_WORKBENCH="1" if args.workbench else "0"))
-        if args.workbench:
-            from .workbench import create
-            app = create(args.data)
-        else:
-            app = local_app(args.data, "local")
+        try:
+            if args.workbench:
+                from .workbench import create
+                app = create(args.data)
+            else:
+                app = local_app(args.data, "local")
+        except DatabaseError:
+            parser.error("无法访问项目库，请检查占用情况和数据库完整性")
+        except ProjectError as exc:
+            if str(exc) in {"INVALID_DATABASE", "DATABASE_RECOVERY_REQUIRED", "WAL_REQUIRED"}:
+                parser.error("无法确认项目库或日志模式，已停止启动。请核对专用目录并在新目录验证完整备份")
+            raise
         app.mount("/", StaticFiles(directory=dest / "dist", html=True))
         # 本机小规模 HTTP 服务。Windows 下浏览器重置连接时避免 Proactor 卡在退出阶段。
         loop = "asyncio:SelectorEventLoop" if sys.platform == "win32" else "auto"

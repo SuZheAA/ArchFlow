@@ -44,6 +44,42 @@ def directory(path):
     return path
 
 
+def _check_write_target(connection, root):
+    """新库才能启用 WAL。每次重连都核对基础表，避免错库被自动迁移。"""
+    def matches(rows, names):
+        # 列名、非空约束、首列主键，均来自 0001 和 Alembic 版本表。
+        return [(r[1], r[3], r[5]) for r in rows] == [
+            (name, 1, int(i == 0)) for i, name in enumerate(names)]
+
+    if connection.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+        if connection.execute("PRAGMA page_count").fetchone()[0] or any(root.glob("prj_*")):
+            raise ProjectError("INVALID_DATABASE")
+        if connection.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+            raise ProjectError("WAL_REQUIRED")
+    tables = {row[0] for row in connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'")}
+    # 初次建库中断可留下空 WAL 库，完整回退后只剩空的版本表。
+    if tables <= {"alembic_version"}:
+        if (any(root.glob("prj_*")) or connection.execute("PRAGMA application_id").fetchone()[0]
+                or connection.execute("PRAGMA user_version").fetchone()[0]
+                or connection.execute("SELECT 1 FROM sqlite_master WHERE type IN ('view','trigger')").fetchone()):
+            raise ProjectError("INVALID_DATABASE")
+        if not tables:
+            if connection.execute("SELECT 1 FROM sqlite_master").fetchone():
+                raise ProjectError("INVALID_DATABASE")
+            return
+    if ("alembic_version" not in tables
+            or not matches(connection.execute("PRAGMA table_info(alembic_version)"), ["version_num"])):
+        raise ProjectError("INVALID_DATABASE")
+    versions = connection.execute("SELECT version_num FROM alembic_version LIMIT 2").fetchall()
+    if not versions and tables == {"alembic_version"}:
+        return
+    names = ["project_id", "owner", "name", "status", "created_at", "updated_at"]
+    if ("projects" not in tables or len(versions) != 1 or not versions[0][0]
+            or not matches(connection.execute("PRAGMA table_info(projects)"), names)):
+        raise ProjectError("INVALID_DATABASE")
+
+
 class Projects:
     def __init__(self, root, *, read_only=False):
         path = Path(root)
@@ -71,9 +107,14 @@ class Projects:
             connection.execute("PRAGMA busy_timeout=5000")
             if read_only:
                 connection.execute("PRAGMA query_only=ON")
-            mode = "PRAGMA journal_mode" if read_only else "PRAGMA journal_mode=WAL"
-            if connection.execute(mode).fetchone()[0] != "wal":
-                raise ProjectError("WAL_REQUIRED")
+                if connection.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                    raise ProjectError("WAL_REQUIRED")
+            else:
+                try:
+                    _check_write_target(connection, self.root)
+                except Exception:
+                    connection.close()
+                    raise
 
     def _guard(self, db):
         directory(self.root)
