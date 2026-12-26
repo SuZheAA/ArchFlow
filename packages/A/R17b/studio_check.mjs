@@ -84,7 +84,20 @@ try {
         assert.equal(await $('#comment').inputValue(),'');
         await $('#decision').selectOption('revise');
         await $('#reason').fill('换种子');
-        await $('#comment').fill('模拟分支测试');
+        for(const [field,value] of [['comment','退台\u200b修改'],['reason','换\u200d种子'],
+                                      ['comment','组合表情 👩\u200d💻'],['comment','\ufeff选项']]){
+          await $('#'+field).fill(value);
+          assert.equal(await $('#'+field).getAttribute('aria-invalid'),'true');
+          assert.match(await $('#validation').textContent(),field==='comment'?/评语/:/理由/);
+          await $('#approve').check();
+          assert(await $('#save').isDisabled());
+          assert.equal(await $('#parent').inputValue(),id);
+          assert.equal(await $('#'+field).inputValue(),value);
+          await $('#'+field).fill(field==='comment'?'模拟分支测试':'换种子');
+          assert.equal(await $('#validation').textContent(),'');
+          assert(!(await $('#approve').isChecked()));
+        }
+        await $('#comment').fill('模拟分支测试 🏠');
         await $('#approve').check();
         await $('#save').click();
         await $('#reopen').waitFor();
