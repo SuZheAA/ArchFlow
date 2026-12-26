@@ -19,6 +19,10 @@ class ProjectError(Exception):
     pass
 
 
+class RollbackJournalError(ProjectError):
+    """非空回滚日志必须连同数据库保留，不能由应用猜测能否丢弃。"""
+
+
 def timestamp():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
@@ -143,7 +147,7 @@ class Projects:
                 raise ProjectError("INVALID_DATABASE")
             # 本项目使用 WAL。打开误选库前拒绝非空回滚日志，防止 SQLite 自动恢复并改写它。
             if check.name == "archflow.db-journal" and info.st_nlink and info.st_size:
-                raise ProjectError("INVALID_DATABASE")
+                raise RollbackJournalError("INVALID_DATABASE")
             if check == db and info.st_nlink:
                 size = info.st_size
             if check.name == "archflow.db-wal" and info.st_nlink and info.st_size:

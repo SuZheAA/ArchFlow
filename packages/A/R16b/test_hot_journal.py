@@ -44,3 +44,36 @@ os._exit(83)
     with closing(sqlite3.connect(db)) as con:
         assert con.execute("SELECT count(*) FROM unrelated WHERE value=zeroblob(8192)").fetchone() == (32,)
         assert con.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("options", [[], ["--workbench"]])
+def test_startup_journal_preserves_directory_and_explains_recovery(tmp_path, first, options, monkeypatch, capsys):
+    from packages.A.R16b import demo
+
+    root = tmp_path / "previous"
+    root.mkdir()
+    if first:
+        (root / "archflow.db").touch()
+    else:
+        with closing(sqlite3.connect(root / "archflow.db")) as c:
+            c.execute("CREATE TABLE unrelated (value TEXT)")
+    (root / "archflow.db-journal").write_bytes(b"interrupted")
+    before = {p.name: p.read_bytes() for p in root.iterdir()}
+    (tmp_path / "engineering/ci/node_modules").mkdir(parents=True)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "runtime"))
+    monkeypatch.setattr(demo.subprocess, "run", lambda *a, **kw: None)
+    monkeypatch.setattr(demo.uvicorn, "run", lambda *a, **kw: pytest.fail("不得启动"))
+    monkeypatch.setattr(sys, "argv", ["demo", str(root), *options])
+    with pytest.raises(SystemExit) as err:
+        demo.main()
+    captured = capsys.readouterr()
+    assert err.value.code == 2 and "回滚日志" in captured.err
+    assert "首次建库" in captured.err and "新空目录" in captured.err and "完整备份" in captured.err
+    assert "Traceback" not in captured.err and str(tmp_path) not in captured.err
+    assert {p.name: p.read_bytes() for p in root.iterdir()} == before
+    replacement = Projects(tmp_path / "fresh")
+    replacement.migrate()
+    assert replacement.for_owner("local").list() == []
+    replacement.engine.dispose()

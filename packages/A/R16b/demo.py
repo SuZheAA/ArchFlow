@@ -13,7 +13,7 @@ from alembic.util.exc import CommandError
 from sqlalchemy.exc import DatabaseError
 from fastapi.staticfiles import StaticFiles
 
-from .projects import ProjectError
+from .projects import ProjectError, RollbackJournalError
 from .routes import local_app
 
 
@@ -63,6 +63,9 @@ def main():
             parser.error("无法核对项目库的迁移版本。请检查主目录是否误选为校样库，核对程序版本和完整备份")
         except DatabaseError:
             parser.error("无法访问项目库，请检查占用情况和数据库完整性")
+        except RollbackJournalError:
+            parser.error("发现非空回滚日志，请保留原目录和日志。仅在确认首次建库中断且从未保存数据时，"
+                         "才可改用新空目录重新建库。其余情况请停机核对完整备份")
         except ProjectError as exc:
             if args.studio_record:
                 parser.error("不能启动。请检查两个独立库、所选任务、授权和版本表")
