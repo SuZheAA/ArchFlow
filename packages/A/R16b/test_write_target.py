@@ -168,3 +168,41 @@ def test_restore_vacuum_copy_only_after_explicit_wal_on_fresh_copy(tmp_path):
         assert con.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
     assert Projects(working).for_owner("local").open(row["project_id"]) == row
     assert db.read_bytes() == before
+
+
+
+@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.parametrize("access", ["readonly", "write", "reconnect"])
+def test_missing_main_preserves_pending_wal(tmp_path, missing, access):
+    target = tmp_path / "interrupted"
+    target.mkdir()
+    db, wal = target / "archflow.db", target / "archflow.db-wal"
+    store = Projects(target) if access == "reconnect" else None
+    source = tmp_path / "original.db"
+    with closing(sqlite3.connect(source)) as conn:
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        conn.execute("CREATE TABLE items(value TEXT)")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        intact = source.read_bytes()
+        conn.execute("INSERT INTO items VALUES ('已经提交')")
+        conn.commit()
+        wal.write_bytes((tmp_path / "original.db-wal").read_bytes())
+    if not missing:
+        db.touch()
+    before = {p.name: p.read_bytes() for p in target.iterdir()}
+    assert len(before[wal.name]) > 32
+    try:
+        with pytest.raises(ProjectError, match="DATABASE_RECOVERY_REQUIRED"):
+            if store is None:
+                store = Projects(target, read_only=(access == "readonly"))
+            store.for_owner("local").list()
+    finally:
+        assert before == {p.name: p.read_bytes() for p in target.iterdir()}
+    # 仅在新建的测试目录里与同一时点的正确主库配对，验证被保留的提交。
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    (restored / db.name).write_bytes(intact)
+    (restored / wal.name).write_bytes(wal.read_bytes())
+    with closing(sqlite3.connect(restored / db.name)) as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert conn.execute("SELECT value FROM items").fetchall() == [("已经提交",)]

@@ -152,7 +152,8 @@ class Projects:
                 size = info.st_size
             if check.name == "archflow.db-wal" and info.st_nlink and info.st_size:
                 pending = True
-        if not size and (self.read_only or any(self.root.glob("prj_*"))):
+        # 主库与非空 WAL 必须成对。即使只读连接也不能拿空文件试开日志。
+        if not size and (pending or self.read_only or any(self.root.glob("prj_*"))):
             raise ProjectError("DATABASE_RECOVERY_REQUIRED")
         return pending
 
