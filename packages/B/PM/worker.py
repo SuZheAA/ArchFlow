@@ -21,7 +21,7 @@ RUNS = ("cold", "warm")
 STAGES = ("preprocess", "text", "encode", "load", "denoise", "decode", "save")
 REUSABLE = ("text", "encode", "load")  # 热复验可沿用冷启动的结果，此时不计时
 STEPS = 12  # 设定 20 步、强度 0.6
-KINDS = ("cuda_oom", "host_oom", "numeric", "blank_output", "crash", "hang")
+KINDS = ("cuda_oom", "host_oom", "numeric", "blank_output", "crash", "hang", "deadline")
 
 
 def say(kind, /, **body):

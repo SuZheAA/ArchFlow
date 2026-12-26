@@ -136,11 +136,15 @@ class Sampler:
         return rows
 
 
-def execute(sampler: Sampler, fault: dict, heartbeat_s: float) -> list[dict]:
-    """启动一个子进程并收集各阶段。超时只终止这个子进程。"""
+def execute(sampler: Sampler, job: dict, heartbeat_s: float, module="packages.B.PM.worker", log=subprocess.DEVNULL,
+            reserve_s: float = 0, note=lambda message: None) -> list[dict]:
+    """启动一个子进程并收集各阶段。超时只终止这个子进程。
+
+    采样器设有期限时，剩余时间不足 reserve_s 就终止并记为 deadline。其他类型的消息交给 note。
+    """
     lines, runs, stage = queue.Queue(), [], None
-    child = subprocess.Popen([sys.executable, "-B", "-m", "packages.B.PM.worker"], cwd=ROOT, env=pe.probe_environment(),
-                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    child = subprocess.Popen([sys.executable, "-B", "-m", module], cwd=ROOT, env=pe.probe_environment(),
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
 
     def pump():
         for line in child.stdout:
@@ -162,14 +166,20 @@ def execute(sampler: Sampler, fault: dict, heartbeat_s: float) -> list[dict]:
     limit, done = STARTUP_S, False
     try:
         try:
-            child.stdin.write(json.dumps({"fault": fault}).encode() + b"\n")
+            child.stdin.write(json.dumps(job).encode() + b"\n")
             child.stdin.close()
         except OSError:  # 子进程已退出，下面会按 crash 记录
             pass
         while True:
+            spare = limit if sampler.budget is None else sampler.left() - reserve_s
+            if spare <= 0:
+                close("deadline")
+                break
             try:
-                line = lines.get(timeout=limit)
+                line = lines.get(timeout=min(limit, spare))
             except queue.Empty:
+                if spare < limit:
+                    continue  # 回到循环开头，按到期处理
                 close("hang")
                 break
             if line is None:
@@ -195,6 +205,8 @@ def execute(sampler: Sampler, fault: dict, heartbeat_s: float) -> list[dict]:
                 stage, sampler.where = None, (None, None)
             elif kind == "done":
                 done = True
+            elif kind != "hello":
+                note(message)
     finally:
         try:
             code = child.wait(timeout=30 if done else 0)
@@ -252,7 +264,7 @@ def summarize(facts: dict) -> dict:
             "left_behind_mib": None if None in (before, after) else after - before, "stages": rows}
 
 
-def evaluate(kind: str, facts: dict) -> tuple[dict, list[dict], str]:
+def check_facts(facts: dict, idle_count: int, with_runs: bool) -> list[dict]:
     checks, idle = [], facts["idle"]
 
     def add(name, ok):
@@ -262,11 +274,11 @@ def evaluate(kind: str, facts: dict) -> tuple[dict, list[dict], str]:
         times = [item["at_ms"] for item in samples]
         return None not in [item["used_mib"] for item in samples] and all(b - a <= MAX_GAP_MS for a, b in zip(times, times[1:]))
 
-    sampled = len(idle) == PLANS[kind]["idle_count"] and steady(idle)
+    sampled = len(idle) == idle_count and steady(idle)
     add("idle_sampled", sampled or None)
     add("idle_quiet", all(item["utilization_pct"] <= pe.IDLE_MAX_UTILIZATION for item in idle) if sampled else None)
     add("idle_free", all(item["free_mib"] >= MIN_FREE_MIB for item in idle) if sampled else None)
-    if kind == "rehearsal":
+    if with_runs:
         runs = facts["runs"]
         failed = any(run["failure"] for run in runs)
         whole = [run["run"] for run in runs] == list(RUNS) and all(
@@ -274,11 +286,19 @@ def evaluate(kind: str, facts: dict) -> tuple[dict, list[dict], str]:
         add("stages", False if failed else whole or None)
         add("no_spill", not any(spilled(run, facts["samples"]) for run in runs) if whole else None)
         after = facts["idle_after"]
-        add("sampling", (bool(facts["samples"]) and steady(facts["samples"]) and len(after) == PLANS[kind]["idle_count"]
+        add("sampling", (bool(facts["samples"]) and steady(facts["samples"]) and len(after) == idle_count
                          and steady(after)) or None)
+    return checks
+
+
+def conclude(checks: list[dict], good: str) -> str:
     states = {item["status"] for item in checks}
-    good = {"idle": "ready", "rehearsal": "rehearsal_ok"}[kind]
-    return summarize(facts), checks, "fail" if "fail" in states else "incomplete" if "not_run" in states else good
+    return "fail" if "fail" in states else "incomplete" if "not_run" in states else good
+
+
+def evaluate(kind: str, facts: dict) -> tuple[dict, list[dict], str]:
+    checks = check_facts(facts, PLANS[kind]["idle_count"], kind == "rehearsal")
+    return summarize(facts), checks, conclude(checks, {"idle": "ready", "rehearsal": "rehearsal_ok"}[kind])
 
 
 def source_digests() -> dict[str, str]:
@@ -292,12 +312,17 @@ def build(kind: str, facts: dict, created: datetime, bound: dict | None = None) 
             **bound, "sources": source_digests(), "conclusion": conclusion, "checks": checks, "summary": summary, "facts": facts}
 
 
-def record_idle(bound: dict, reservation: dict) -> dict:
-    plan, created = PLANS["idle"], datetime.now(timezone.utc)
+def booked_sampler(reservation: dict, interval_ms: int) -> tuple[Sampler, datetime]:
+    """期限为预约结束。再留一个余量，供终止超时的 nvidia-smi。"""
+    created = datetime.now(timezone.utc)
     end = datetime.strptime(reservation["end"], UTC).replace(tzinfo=timezone.utc)
-    # 再留一个余量，供终止超时的 nvidia-smi
-    budget = (end - created).total_seconds() - 2 * MARGIN_S
-    idle = Sampler(read_gpu, plan["interval_ms"], budget).count(plan["idle_count"])
+    return Sampler(read_gpu, interval_ms, (end - created).total_seconds() - 2 * MARGIN_S), created
+
+
+def record_idle(bound: dict, reservation: dict) -> dict:
+    plan = PLANS["idle"]
+    sampler, created = booked_sampler(reservation, plan["interval_ms"])
+    idle = sampler.count(plan["idle_count"])
     return build("idle", {"reservation": reservation, "idle": idle, "runs": [], "samples": [], "idle_after": []}, created, bound)
 
 
@@ -311,7 +336,7 @@ def record_rehearsal(fault=None, heartbeat_s=HEARTBEAT_S, read=None) -> dict:
 
     sampler.read = read or fake
     idle = sampler.count(plan["idle_count"])
-    runs = execute(sampler, fault or {}, heartbeat_s)
+    runs = execute(sampler, {"fault": fault or {}}, heartbeat_s)
     samples, sampler.rows = sampler.rows, []
     after = sampler.count(plan["idle_count"])
     return build("rehearsal", {"reservation": None, "idle": idle, "runs": runs, "samples": samples, "idle_after": after}, created)
@@ -397,6 +422,32 @@ def check_run(run, position):
         need(not broken or stages[-1]["status"] == "failed", "失败之后仍有阶段")
 
 
+def check_timeline(facts: dict, interval_ms: int) -> None:
+    """核对三段采样和各次运行。"""
+    for name in ("idle", "samples", "idle_after"):
+        check_samples(facts[name], name, interval_ms, inside=name == "samples")
+    parts = [facts[name] for name in ("idle", "samples", "idle_after") if facts[name]]
+    need(all(a[-1]["done_ms"] <= b[0]["at_ms"] for a, b in zip(parts, parts[1:])), "三段采样的先后顺序")
+    need(isinstance(facts["runs"], list) and len(facts["runs"]) <= len(RUNS), "runs")
+    for position, run in enumerate(facts["runs"]):
+        check_run(run, position)
+    need(all(run["failure"] is None for run in facts["runs"][:-1]), "失败之后仍有运行")
+
+
+def check_binding(record: dict, created: datetime) -> None:
+    """真实记录须绑定 PE、PW 回执和一段覆盖全部采样的预约。"""
+    env_ref, facts = record["env_ref"], record["facts"]
+    need(isinstance(env_ref, str) and env_ref.startswith("env:") and digest(env_ref[4:]), "env_ref")
+    need(digest(record["pw_sha256"]), "pw_sha256")
+    booked = facts["reservation"]
+    keys(booked, ("device", "operator", "env_ref", "start", "end"), "reservation")
+    need((booked["device"], booked["operator"]) == (DEVICE, OPERATOR), "预约的设备或操作人")
+    need(booked["env_ref"] in (None, env_ref), "预约的环境摘要与 env_ref 不同")
+    start, end = (moment(booked[name], f"reservation {name}") for name in ("start", "end"))
+    last = max((facts[name][-1]["done_ms"] for name in ("idle", "samples", "idle_after") if facts[name]), default=0)
+    need(start <= created and created + timedelta(milliseconds=last, seconds=MARGIN_S) <= end, "采集时间超出预约时段")
+
+
 def check_shape(record: dict) -> None:
     keys(record, FIELDS, "记录")
     kind = record["kind"]
@@ -406,29 +457,12 @@ def check_shape(record: dict) -> None:
     keys(record["sources"], SOURCES, "sources")
     need(all(map(digest, record["sources"].values())), "sources 摘要")
     keys(facts, ("reservation", "idle", "runs", "samples", "idle_after"), "facts")
-    interval = PLANS[kind]["interval_ms"]
-    for name in ("idle", "samples", "idle_after"):
-        check_samples(facts[name], name, interval, inside=name == "samples")
-    parts = [facts[name] for name in ("idle", "samples", "idle_after") if facts[name]]
-    need(all(a[-1]["done_ms"] <= b[0]["at_ms"] for a, b in zip(parts, parts[1:])), "三段采样的先后顺序")
-    need(isinstance(facts["runs"], list) and len(facts["runs"]) <= len(RUNS), "runs")
-    for position, run in enumerate(facts["runs"]):
-        check_run(run, position)
-    need(all(run["failure"] is None for run in facts["runs"][:-1]), "失败之后仍有运行")
+    check_timeline(facts, PLANS[kind]["interval_ms"])
     if kind == "rehearsal":
         need(record["env_ref"] is None and record["pw_sha256"] is None and facts["reservation"] is None, "演练不得绑定真实回执或预约")
         return
-    env_ref = record["env_ref"]
-    need(isinstance(env_ref, str) and env_ref.startswith("env:") and digest(env_ref[4:]), "env_ref")
-    need(digest(record["pw_sha256"]), "pw_sha256")
     need(not (facts["runs"] or facts["samples"] or facts["idle_after"]), "空载记录不得含运行数据")
-    booked = facts["reservation"]
-    keys(booked, ("device", "operator", "env_ref", "start", "end"), "reservation")
-    need((booked["device"], booked["operator"]) == (DEVICE, OPERATOR), "预约的设备或操作人")
-    need(booked["env_ref"] in (None, env_ref), "预约的环境摘要与 env_ref 不同")
-    start, end = (moment(booked[name], f"reservation {name}") for name in ("start", "end"))
-    spent = timedelta(milliseconds=facts["idle"][-1]["done_ms"] if facts["idle"] else 0)
-    need(start <= created and created + spent + timedelta(seconds=MARGIN_S) <= end, "采集时间超出预约时段")
+    check_binding(record, created)
 
 
 def verify(record, bound: dict | None = None) -> list[str]:

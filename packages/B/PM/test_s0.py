@@ -1,0 +1,391 @@
+"""只用自造数据，不加载模型，不接触 GPU。从仓库根目录运行：python -B -m unittest packages.B.PM.test_s0"""
+import contextlib
+import copy
+import importlib.util
+import inspect
+import io
+import json
+import subprocess
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from packages.B.PE import env_fingerprint as pe
+from packages.B.PM import baseline as pm, s0, s0_worker
+from packages.B.PM.worker import RUNS, STAGES, STEPS, Blank, Numeric
+from packages.B.PW import check_weights as pw, test_check_weights as pw_test
+
+FULL = None
+
+
+def full():
+    """完整演练只跑一次，各测试改动自己的副本。"""
+    global FULL
+    FULL = FULL or s0.rehearse()
+    return copy.deepcopy(FULL)
+
+
+def statuses(record):
+    return {item["id"]: item["status"] for item in record["checks"]}
+
+
+class PlanTest(unittest.TestCase):
+    def test_config_follows_px(self):
+        """参数取自服务器首轮的配置文件，并逐项符合 PX。"""
+        config = s0.config()
+        want = {"size": 512, "seed": 42, "steps": 20, "strength": 0.6, "guidance": 5, "dtype": "float16", "batch": 1,
+                "offload": "S0", "tiles": [512, 64], "scheduler": "EulerDiscreteScheduler"}
+        self.assertEqual({key: config[key] for key in want}, want)
+        self.assertEqual(int(config["steps"] * config["strength"]), STEPS)
+        sample = json.loads((s0_worker.INPUT.parent / "sample.json").read_text(encoding="utf-8"))
+        self.assertIn(s0.plan()["input_sha256"], json.dumps(sample))
+
+    def test_plan_changes_with_code(self):
+        before = s0.plan()["plan_id"]
+        with mock.patch.object(pe, "text_sha256", return_value="0" * 64):
+            self.assertNotEqual(s0.plan()["plan_id"], before)
+
+    def test_cap(self):
+        rows = [{"free_mib": value} for value in (5000, 4000, 4500)]
+        self.assertEqual(s0.cap(rows, 3), 4000 - s0.HEADROOM_MIB)
+        self.assertEqual(s0.cap([{"free_mib": 100}], 1), 0)
+        self.assertIsNone(s0.cap(rows, 4))
+        self.assertIsNone(s0.cap([*rows, {"free_mib": None}], 4))
+
+
+class RehearsalTest(unittest.TestCase):
+    def check(self, record, conclusion):
+        self.assertEqual(s0.verify(record), [])
+        self.assertEqual(record["conclusion"], conclusion)
+        self.assertNotIn("someone", json.dumps(record))
+        return statuses(record)
+
+    def test_complete(self):
+        record = full()
+        self.assertEqual(set(self.check(record, "rehearsal_ok").values()), {"pass"})
+        self.assertTrue(record["synthetic"])
+        self.assertEqual(record["facts"]["cap_mib"], 7458 - s0.HEADROOM_MIB)
+        self.assertEqual([stage["status"] for run in record["facts"]["runs"] for stage in run["stages"]], ["done"] * 14)
+
+    def test_failures(self):
+        for fault, kind in (("sync_oom", "cuda_oom"), ("cuda_oom", "cuda_oom"), ("numeric", "numeric"), ("exit", "crash")):
+            with self.subTest(fault):
+                record = s0.rehearse({"kind": fault, "run": "cold", "stage": "load"})
+                self.assertEqual(self.check(record, "fail")["stages"], "fail")
+                self.assertEqual(record["facts"]["runs"][-1]["failure"], {"kind": kind, "stage": "load"})
+                self.assertIn("latent", record["facts"]["evidence"][0]["digests"])  # 失败前的证据仍在
+
+    def test_wrong_results(self):
+        for fault, stage, failed in (("drift", "denoise", "repeatable"), ("effective", "save", "effective"), ("slow", "denoise", "no_spill")):
+            with self.subTest(fault):
+                record = s0.rehearse({"kind": fault, "run": "warm", "stage": stage})
+                states = self.check(record, "fail")
+                self.assertEqual([name for name, state in states.items() if state == "fail"], [failed])
+
+    def test_deadline(self):
+        """预约将尽时终止子进程，并留出收尾采样的时间。"""
+        record = s0.rehearse({"kind": "hang", "run": "cold", "stage": "text"}, budget_s=4, reserve_s=2)
+        self.check(record, "fail")
+        self.assertEqual(record["facts"]["runs"][0]["failure"], {"kind": "deadline", "stage": "text"})
+        self.assertEqual(len(record["facts"]["idle_after"]), 5)
+
+    def test_child_never_starts_when_idle_is_unfit(self):
+        for used, failed in ((6377, "idle_free"), (7958 - 3103 - s0.HEADROOM_MIB + 1, "cap")):
+            with self.subTest(used), mock.patch.object(pm.subprocess, "Popen") as popen:
+                record = s0.rehearse(used_mib=used)
+                popen.assert_not_called()
+                self.assertEqual(self.check(record, "fail")[failed], "fail")
+                self.assertEqual(record["facts"]["runs"], [])
+
+
+class VerifyTest(unittest.TestCase):
+    def rebuild(self, edit):
+        """改动事实后重建汇总和结论。"""
+        record = full()
+        edit(record["facts"])
+        return s0.build("s0-rehearsal", record["facts"], datetime.now(timezone.utc), {"env_ref": None, "pw_sha256": None})
+
+    def test_contradictory_facts(self):
+        """须按结构问题拒绝，而不只是汇总对不上，否则重建汇总就能绕过。"""
+        cases = {
+            "放宽上限": lambda f: f.update(cap_mib=8000), "去掉上限": lambda f: f.update(cap_mib=None),
+            "空载不足却运行": lambda f: ([row.update(used_mib=6377, free_mib=1581) for row in f["idle"]], f.update(cap_mib=1069)),
+            "少一份证据": lambda f: f["evidence"].pop(), "证据错位": lambda f: f["evidence"].reverse(),
+            "未知摘要": lambda f: f["evidence"][0]["digests"].update(extra="0" * 64),
+            "摘要格式": lambda f: f["evidence"][0]["digests"].update(latent="x"),
+            "负加载耗时": lambda f: f["evidence"][0]["load_us"].update(unet=-1),
+            "加载大于阶段": lambda f: f["evidence"][0]["load_us"].update(unet=10**9),
+            "绑定权重": lambda f: f.update(weights={}), "时间全为 0": lambda f: [r.update(at_ms=0, done_ms=0) for r in f["idle"]],
+        }
+        for name, edit in cases.items():
+            with self.subTest(name):
+                record = full()
+                edit(record["facts"])
+                problems = s0.verify(record)
+                self.assertTrue(problems and problems[0].startswith("记录结构无效"), problems)
+
+    def test_missing_evidence_is_not_a_pass(self):
+        record = self.rebuild(lambda f: f["evidence"][1]["digests"].pop("noise"))
+        self.assertEqual((s0.verify(record), record["conclusion"]), ([], "incomplete"))
+
+    def test_over_cap_fails(self):
+        def edit(facts):
+            facts["runs"][0]["stages"][4]["reserved"] = (facts["cap_mib"] + 2) * pe.MIB
+
+        record = self.rebuild(edit)
+        self.assertEqual((s0.verify(record), record["conclusion"], statuses(record)["within_cap"]), ([], "fail", "fail"))
+
+    def test_relabel_and_every_field(self):
+        base = full()
+        for change in ({"synthetic": False}, {"kind": "s0-measure"}, {"synthetic": False, "kind": "s0-measure"}, {"conclusion": "measured"},
+                       {"plan_id": "pms0:" + "0" * 64}, {"env_ref": "env:" + "a" * 64}, {"kind": []}):
+            with self.subTest(change):
+                self.assertTrue(s0.verify({**base, **change}))
+        for holder in (base, base["facts"], base["facts"]["evidence"][0], base["facts"]["runs"][0]):
+            for key in list(holder):
+                with self.subTest(key):
+                    value = holder.pop(key)
+                    self.assertTrue(s0.verify(base))
+                    holder[key] = value
+        self.assertEqual(s0.verify(base), [])
+        for value in (None, [], 1):
+            self.assertTrue(s0.verify(value))
+
+
+class MeasureTest(pw_test.Case):
+    """真实命令的前置检查。权重是自造小文件，显卡读数是虚构的，推理子进程换成演练。"""
+
+    def setUp(self):
+        super().setUp()
+        env = json.loads(self.pe.read_text(encoding="utf-8"))["env_ref"]
+        self.pw = self.top / "pw.json"
+        self.pw.write_text(json.dumps(pw.build_receipt(self.folder, env)), encoding="utf-8")
+        self.table, self.out = self.top / "slots.csv", self.top / "out" / "pm.json"
+        self.out.parent.mkdir()
+        self.book()
+        self.total, self.jobs, launch = 8188, [], s0.launch
+
+        def stand_in(sampler, job, log, heartbeat_s, reserve_s):
+            self.jobs.append(job)
+            return launch(sampler, {"kit": "fake", "fault": {}, "cap_mib": job["cap_mib"]}, subprocess.DEVNULL, 60, 0)
+
+        def reading(timeout):
+            return dict(zip(pm.READINGS, (500, 7458, self.total, 0)))
+
+        for patch in (mock.patch.object(s0, "launch", stand_in), mock.patch.object(pm, "read_gpu", side_effect=reading),
+                      mock.patch.dict(s0.KINDS["s0-measure"], idle_count=5, interval_ms=100)):
+            started = patch.start()
+            self.gpu = started if isinstance(started, mock.Mock) else getattr(self, "gpu", None)
+            self.addCleanup(patch.stop)
+
+    def book(self, hours=1, package="PM"):
+        now = datetime.now(timezone.utc)
+        times = [(now + timedelta(hours=h)).isoformat() for h in (-1, hours)]
+        header = pm.RESERVATIONS.read_text(encoding="utf-8-sig").splitlines()[0]
+        self.table.write_text(f"{header}\n{pm.DEVICE},{package},A,{times[0]},{times[1]},是,,,已预约,\n", encoding="utf-8")
+
+    def run_main(self, command="measure", **change):
+        options = {"pe": self.pe, "pw": self.pw, "folder": self.folder, "reservations": self.table}
+        if command == "measure":
+            options.update(out=self.out, confirm=s0.plan()["plan_id"])
+        options.update(change)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = s0.main([command, *(str(part) for name, value in options.items() for part in (f"--{name}", value))])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_complete(self):
+        code, text = self.run_main()
+        self.assertEqual(code, 0, text)
+        self.assertIn("由负责人决定", text)
+        record = json.loads(self.out.read_text(encoding="utf-8"))
+        self.assertEqual((record["conclusion"], record["synthetic"]), ("measured", False))
+        self.assertEqual(self.jobs, [{"kit": "s0", "folder": str(self.folder), "out": str(self.out), "cap_mib": 7458 - 512}])
+        self.assertEqual(s0.verify(record, pm.bindings(self.pe, self.pw)), [])
+        old = copy.deepcopy(record)
+        old["facts"]["weights"]["created_at"] = "2026-01-01T00:00:00Z"
+        self.assertTrue(s0.verify(old))
+        self.assertEqual(self.run_main()[0], 2)  # 不覆盖
+
+    def test_refusals_before_touching_the_gpu(self):
+        def damage():
+            path = self.folder / pw_test.UNET
+            path.write_bytes(path.read_bytes()[::-1])
+
+        source = self.top / "src"  # 代替源码目录，检查失效时也不会污染真正的源码
+        source.mkdir()
+        patch = mock.patch.object(pm, "ROOT", source)
+        patch.start()
+        self.addCleanup(patch.stop)
+        cases = {"计划编号不符": (lambda: None, {"confirm": "pms0:0"}), "输出在权重目录": (lambda: None, {"out": self.folder / "x.json"}),
+                 "扩展名": (lambda: None, {"out": self.out.with_suffix(".txt")}), "输出在源码副本": (lambda: None, {"out": source / "x.json"}), "预约太短": (lambda: self.book(0.5), {}), "他包预约": (lambda: self.book(1, "PI"), {}), "权重损坏": (damage, {})}
+        for name, (prepare, change) in cases.items():  # 损坏权重放在最后，因为它会留下
+            with self.subTest(name):
+                prepare()
+                self.assertEqual(self.run_main(**change)[0], 2)
+                self.book()
+        self.gpu.assert_not_called()
+        self.assertEqual((self.jobs, [*self.out.parent.iterdir(), *source.iterdir()]), ([], []))
+
+    def test_wrong_card_never_starts_the_model(self):
+        self.total = 24564
+        code, text = self.run_main()
+        self.assertEqual((code, self.jobs), (2, []))
+        self.assertIn("显存总量", text)
+
+    def test_preflight_lists_everything(self):
+        self.assertEqual(self.run_main("preflight")[0], 0)
+        code, text = self.run_main("preflight", pw=self.top / "none.json", reservations=self.top / "none.csv", folder=self.top)
+        self.assertEqual((code, text.count("未满足")), (1, 3))
+        self.gpu.assert_not_called()
+
+
+class OrderTest(unittest.TestCase):
+    """用替身检验 S0Kit 的加载、释放顺序和调用参数。不涉及数值，也不证明能在显卡上运行。"""
+
+    def setUp(self):
+        self.log, self.told = [], []
+        torch = mock.MagicMock(name="torch", __version__=pe.PROFILES["windows-gpu"]["torch"])
+        torch.cuda.get_device_name.return_value = pe.PROFILES["windows-gpu"]["gpu_name"]
+        torch.cuda.get_device_properties.return_value.total_memory = 8188 * pe.MIB
+        torch.cuda.get_per_process_memory_fraction.side_effect = lambda: torch.cuda.set_per_process_memory_fraction.call_args.args[0]
+        torch.cuda.empty_cache.side_effect = lambda: self.log.append("release")
+        torch.cuda.max_memory_allocated.return_value = torch.cuda.max_memory_reserved.return_value = 1
+        torch.float16, torch.float32 = "torch.float16", "torch.float32"
+        self.torch = torch
+
+        def model(label):
+            cls = mock.MagicMock(name=label)
+
+            def load(path, **options):
+                self.log.append(f"{Path(path).name}:{options.get('torch_dtype', '-')}")
+                if "torch_dtype" in options:
+                    self.assertEqual({k: options[k] for k in ("variant", "use_safetensors", "local_files_only")},
+                                     {"variant": "fp16", "use_safetensors": True, "local_files_only": True})
+                made = type(label, (mock.MagicMock,), {})(name=f"{label}()", dtype=options.get("torch_dtype"), use_tiling=True)
+                made.eval.return_value = made.to.return_value = made
+                return made
+            cls.from_pretrained.side_effect = load
+            return cls
+
+        case = self
+
+        class Pipeline:
+            _execution_device = SimpleNamespace(type="cuda")
+
+            def __init__(self, **parts):
+                case.parts = parts
+                self.unet, self.scheduler, self.num_timesteps, self.guidance_scale = parts["unet"], parts["scheduler"], STEPS, 5
+                self.scheduler.num_inference_steps = 20
+
+            def set_progress_bar_config(self, **_options):
+                pass
+
+            def __call__(self, **options):
+                case.log.append("denoise")
+                case.call = options
+                self.scheduler.add_noise("latents", "noise", "timesteps")
+                for index in range(STEPS):
+                    options["callback_on_step_end"](self, index, 0, {"latents": "x"})
+                return mock.MagicMock()
+
+        names = ("AutoencoderKL", "EulerDiscreteScheduler", "UNet2DConditionModel")
+        diffusers = SimpleNamespace(**{name: model(name) for name in names}, StableDiffusionXLImg2ImgPipeline=Pipeline)
+        transformers = SimpleNamespace(**{name: model(name) for name in ("CLIPTextModel", "CLIPTextModelWithProjection", "CLIPTokenizer")})
+        server = SimpleNamespace(tensor_sha=lambda value: "a" * 64, scheduler_identity=lambda value: "b" * 64,
+                                 ENCODING={"original_size": [512, 512], "target_size": [512, 512], "crop": [0, 0]})
+        patch = mock.patch.dict("sys.modules", {"torch": torch, "numpy": mock.MagicMock(), "diffusers": diffusers, "PIL": mock.MagicMock(),
+                                                "transformers": transformers, "packages.A.GPU.run": server})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.kit = s0_worker.S0Kit({"folder": "/w", "out": "/o/pm.json", "cap_mib": 4000}, self.tell)
+        self.kit.pixels = None
+
+    def tell(self, kind, /, **body):
+        self.told.append((kind, body))
+
+    def test_one_model_group_at_a_time(self):
+        for name in ("preprocess", "text", "encode", "load", "denoise"):
+            getattr(self.kit, name)("cold")
+        self.assertEqual(self.log, [
+            "tokenizer:-", "text_encoder:torch.float16", "release", "tokenizer_2:-", "text_encoder_2:torch.float16", "release",
+            "vae:torch.float32", "release", "unet:torch.float16", "scheduler:-", "denoise", "release"])
+        self.assertIsNone(self.kit.pipe)
+        self.parts["unet"].to.assert_not_called()  # 整个主干不得搬进显存
+        options = self.parts["unet"].enable_group_offload.call_args.kwargs
+        self.assertEqual({k: options[k] for k in ("offload_type", "num_blocks_per_group", "use_stream")},
+                         {"offload_type": "block_level", "num_blocks_per_group": 1, "use_stream": False})
+        self.torch.device.assert_any_call("meta")
+        call = self.call
+        self.assertEqual((call["num_inference_steps"], call["strength"], call["guidance_scale"], call["output_type"]), (20, 0.6, 5, "latent"))
+        self.torch.Generator.assert_called_with(device="cpu")
+        self.torch.Generator.return_value.manual_seed.assert_called_with(42)
+        self.assertEqual(sum(kind == "step" for kind, _ in self.told), STEPS)
+        self.assertEqual({body["name"] for kind, body in self.told if kind == "digest"}, set(s0_worker.DIGESTS) - {"output"})
+        self.assertEqual({k: v for k, v in self.kit.effective.items()}, {k: v for k, v in s0_worker.expected_effective(
+            s0.config(), 4000).items() if k in self.kit.effective})
+
+    def test_decode_tiles_and_blank(self):
+        self.kit.latent = mock.MagicMock()
+        with mock.patch.object(self.kit, "load_vae", wraps=self.kit.load_vae) as load:
+            with contextlib.suppress(TypeError, Blank):  # 替身数组不能算标准差
+                self.kit.decode("cold")
+        load.assert_called_once_with("cold", "vae_decode")
+        self.assertEqual(self.kit.effective["tiles"], [512, 64])
+        self.assertEqual(self.log, ["vae:torch.float32", "release"])
+
+    def test_numeric_is_reported(self):
+        self.torch.isfinite.return_value.all.return_value = False
+        with self.assertRaises(Numeric):
+            self.kit.encode("cold")
+
+    def test_wrong_runtime_is_refused(self):
+        self.torch.cuda.get_device_name.return_value = "NVIDIA GeForce RTX 4090 D"
+        with self.assertRaises(RuntimeError):
+            s0_worker.S0Kit({"folder": "/w", "out": "/o/pm.json", "cap_mib": 4000}, self.tell)
+
+    def test_guard(self):
+        s0_worker.guard("socket.connect", (None, ("127.0.0.1", 80)))
+        for event, args in (("socket.connect", (None, ("192.0.2.1", 443))), ("socket.getaddrinfo", ("example.org",)), ("subprocess.Popen", ())):
+            with self.subTest(event), self.assertRaises(PermissionError):
+                s0_worker.guard(event, args)
+
+
+@unittest.skipUnless(importlib.util.find_spec("diffusers") and importlib.util.find_spec("torch"), "没有推理库")
+class InterfaceTest(unittest.TestCase):
+    """对照已安装的 Diffusers 核对接口。只建极小的空结构，不做前向计算，不读权重。"""
+
+    def test_signatures(self):
+        import torch
+        from diffusers import AutoencoderKL, StableDiffusionXLImg2ImgPipeline as Pipeline, UNet2DConditionModel
+        call = set(inspect.signature(Pipeline.__call__).parameters)
+        self.assertLessEqual({"prompt_embeds", "negative_prompt_embeds", "pooled_prompt_embeds", "negative_pooled_prompt_embeds", "image",
+                              "num_inference_steps", "strength", "guidance_scale", "generator", "original_size", "target_size",
+                              "crops_coords_top_left", "output_type", "callback_on_step_end"}, call)
+        self.assertLessEqual({"onload_device", "offload_device", "offload_type", "num_blocks_per_group", "use_stream"},
+                             set(inspect.signature(UNet2DConditionModel.enable_group_offload).parameters))
+        self.assertTrue(isinstance(Pipeline.num_timesteps, property) and isinstance(Pipeline.guidance_scale, property))
+        self.assertTrue(hasattr(AutoencoderKL, "enable_tiling") and hasattr(torch.cuda, "get_per_process_memory_fraction"))
+
+    def test_pipeline_accepts_config_only_vae(self):
+        """管线接受 meta 设备上的 VAE，执行设备取自主干的卸载设置。"""
+        import torch
+        from diffusers import AutoencoderKL, EulerDiscreteScheduler, StableDiffusionXLImg2ImgPipeline, UNet2DConditionModel
+        with torch.device("meta"):
+            shell = AutoencoderKL.from_config(dict(AutoencoderKL(block_out_channels=(8,), norm_num_groups=4).config))
+        unet = UNet2DConditionModel(block_out_channels=(8, 8), norm_num_groups=4, cross_attention_dim=8, attention_head_dim=2,
+                                    down_block_types=("DownBlock2D", "CrossAttnDownBlock2D"), up_block_types=("CrossAttnUpBlock2D", "UpBlock2D"))
+        with mock.patch.object(torch.accelerator, "current_accelerator", return_value=torch.device("cuda")):  # 只用来取模块名
+            unet.enable_group_offload(onload_device=torch.device("cpu"), offload_device=torch.device("cpu"), offload_type="block_level",
+                                      num_blocks_per_group=1, use_stream=False)
+        pipe = StableDiffusionXLImg2ImgPipeline(vae=shell, text_encoder=None, text_encoder_2=None, tokenizer=None, tokenizer_2=None,
+                                                unet=unet, scheduler=EulerDiscreteScheduler(), add_watermarker=False)
+        self.assertEqual({p.device.type for p in shell.parameters()}, {"meta"})
+        self.assertEqual(pipe._execution_device.type, "cpu")
+        self.assertIsNotNone(pipe.vae.config.scaling_factor)
+
+
+if __name__ == "__main__":
+    unittest.main()
