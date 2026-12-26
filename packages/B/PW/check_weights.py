@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -27,6 +28,8 @@ RECEIPT_VERSION = "pw-receipt 1.0"
 SOURCES = ("packages/B/PW/check_weights.py", "packages/A/GPU/weights.py", "packages/A/GPU/models.json",
            "packages/B/PE/env_fingerprint.py")
 FACTS = ("state", "bytes", "sha256", "git_blob")
+UNREAD = ("missing", "link", "unreadable")
+FIELDS = ("receipt_version", "created_at", "env_ref", "sources", "conclusion", "files", "facts")
 NAMED = {"length": "大小不同", "digest": "摘要不同", "missing": "缺件", "link": "是链接或指向目录外", "unreadable": "读取失败"}
 
 
@@ -84,7 +87,7 @@ def unexpected(folder: Path, rows: list[dict]) -> list[str]:
 
 def judge(row: dict, fact: dict) -> str:
     if fact["state"] != "read":
-        return fact["state"] if fact["state"] in NAMED else "unreadable"
+        return fact["state"]
     if fact["bytes"] != row["bytes"]:
         return "length"
     same = fact["sha256"] == row["sha256"] if row["sha256"] else fact["git_blob"] == row["blob"]
@@ -92,8 +95,6 @@ def judge(row: dict, fact: dict) -> str:
 
 
 def evaluate(rows: list[dict], facts: dict) -> tuple[list[dict], str]:
-    if len(facts["files"]) != len(rows):
-        raise ValueError("件数不符")
     files = [{"repo": row["repo"], "revision": row["revision"], "path": row["path"], "status": judge(row, fact)}
              for row, fact in zip(rows, facts["files"])]
     good = all(item["status"] == "ok" for item in files) and facts["unexpected_count"] == 0
@@ -134,15 +135,70 @@ def environment(receipt) -> str:
 
 # ---------- 复算 ----------
 
+class Malformed(ValueError):
+    """回执结构或字段格式不合要求。说明只含字段名，不含回执里的值。"""
+
+
+def check_shape(receipt: dict, rows: list[dict]) -> None:
+    """先核对全部字段和格式，再复算。采集只会写出这些字段，多一项或少一项都拒绝。"""
+    def need(ok, what):
+        if not ok:
+            raise Malformed(f"回执结构无效：{what}")
+
+    def keys(node, names, what):
+        need(isinstance(node, dict) and set(node) == set(names), f"{what} 的字段须恰好是 {'、'.join(names)}")
+
+    def digest(value, length=64):
+        return isinstance(value, str) and re.fullmatch(rf"[0-9a-f]{{{length}}}", value) is not None
+
+    def natural(value):  # bool 是 int 的子类，须排除
+        return type(value) is int and value >= 0
+
+    def utc(value):
+        if not (isinstance(value, str) and re.fullmatch(r"[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}Z", value)):
+            return False
+        try:
+            return bool(datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ"))
+        except ValueError:
+            return False
+
+    keys(receipt, FIELDS, "回执")
+    need(utc(receipt["created_at"]), "created_at 须为 UTC 时间，形如 2026-01-31T08:00:00Z")
+    env_ref = receipt["env_ref"]
+    need(isinstance(env_ref, str) and env_ref.startswith("env:") and digest(env_ref[4:]), "env_ref 格式")
+    keys(receipt["sources"], SOURCES, "sources")
+    need(all(map(digest, receipt["sources"].values())), "sources 摘要格式")
+    need(receipt["conclusion"] in ("pass", "fail"), "conclusion")
+
+    facts, files = receipt["facts"], receipt["files"]
+    keys(facts, ("files", "unexpected_count", "free_mib"), "facts")
+    for name in ("unexpected_count", "free_mib"):
+        need(natural(facts[name]), f"{name} 须为非负整数")
+    for name, items in (("files", files), ("facts.files", facts["files"])):
+        need(isinstance(items, list) and len(items) == len(rows), f"{name} 件数")
+    for number, (row, item, fact) in enumerate(zip(rows, files, facts["files"]), 1):
+        keys(item, ("repo", "revision", "path", "status"), f"files 第 {number} 件")
+        need(item["status"] in ("ok", *NAMED), f"files 第 {number} 件 status")
+        what = f"facts.files 第 {number} 件"
+        keys(fact, FACTS, what)
+        if fact["state"] == "read":
+            need(natural(fact["bytes"]), f"{what} bytes 须为非负整数")
+            need(digest(fact["sha256"]), f"{what} sha256 格式")
+            blob = fact["git_blob"]
+            need(blob is None if row["sha256"] else digest(blob, 40), f"{what} git_blob 格式")
+        else:
+            need(fact["state"] in UNREAD, f"{what} state")
+            need(all(fact[name] is None for name in FACTS[1:]), f"{what} 未读取却有结果")
+
+
 def verify(receipt, env_ref: str | None = None) -> list[str]:
     if not isinstance(receipt, dict) or receipt.get("receipt_version") != RECEIPT_VERSION:
         return ["回执版本不受支持"]
     try:
-        problems, now = [], source_digests()
-        if set(receipt["sources"]) != set(SOURCES):
-            return ["来源清单不符"]
-        problems += [f"{name} 与本地文件不同" for name in SOURCES if receipt["sources"][name] != now[name]]
-        files, conclusion = evaluate(weights.files(), receipt["facts"])
+        rows, now = weights.files(), source_digests()
+        check_shape(receipt, rows)
+        problems = [f"{name} 与本地文件不同" for name in SOURCES if receipt["sources"][name] != now[name]]
+        files, conclusion = evaluate(rows, receipt["facts"])
         if files != receipt["files"]:
             problems.append("逐件结果无法复现")
         if conclusion != receipt["conclusion"]:
@@ -150,12 +206,19 @@ def verify(receipt, env_ref: str | None = None) -> list[str]:
         if env_ref is not None and receipt["env_ref"] != env_ref:
             problems.append("环境编号与 PE 回执不同")
         return problems
+    except Malformed as error:
+        return [str(error)]
     except (KeyError, TypeError, AttributeError, ValueError):
         return ["回执结构不完整，无法复算"]
 
 
 def load(path: Path):
-    return json.loads(path.read_text(encoding="utf-8"))
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("JSON 含重复字段")
+        return dict(pairs)
+
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
 
 
 def main(argv=None) -> int:
@@ -186,7 +249,10 @@ def main(argv=None) -> int:
         if out.exists() or out.is_relative_to(folder.resolve()) or any((p / ".git").exists() for p in out.parents):
             raise ValueError("回执须是新文件，并放在仓库和权重目录之外")
         receipt = build_receipt(folder, env_ref, lambda text: print(text, flush=True))
-    except (ValueError, OSError) as error:
+        problems = verify(receipt, env_ref)
+        if problems:  # 例如读取期间脚本或清单被改动
+            raise ValueError("新回执未通过自检：" + "；".join(problems))
+    except (ValueError, OSError, RecursionError) as error:
         print(f"拒绝执行：{error if type(error) is ValueError else type(error).__name__}", file=sys.stderr)
         return 2
     pe.write_receipt(receipt, out)

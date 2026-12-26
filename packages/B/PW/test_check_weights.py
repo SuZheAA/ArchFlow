@@ -17,6 +17,7 @@ from packages.B.PW import check_weights as pw
 BASE = "stable-diffusion-xl-base-1.0"
 CANNY, DEPTH = "controlnet-canny-sdxl-1.0", "controlnet-depth-sdxl-1.0"
 NAME = "diffusion_pytorch_model.fp16.safetensors"
+ENV = "env:" + "a" * 64
 UNET, VOCAB = f"{BASE}/unet/{NAME}", f"{BASE}/tokenizer/vocab.json"
 
 
@@ -66,7 +67,7 @@ class Case(unittest.TestCase):
         self.pe.write_text(json.dumps(pe.build_receipt(windows_facts(), "windows-gpu")), encoding="utf-8")
 
     def bad(self):
-        receipt = pw.build_receipt(self.folder, "env:x")
+        receipt = pw.build_receipt(self.folder, ENV)
         self.assertEqual(pw.verify(receipt), [])
         found = {f"{f['repo'].split('/')[1]}/{f['path']}": f["status"] for f in receipt["files"] if f["status"] != "ok"}
         self.assertEqual(receipt["conclusion"], "fail" if found or receipt["facts"]["unexpected_count"] else "pass")
@@ -140,16 +141,16 @@ class Files(Case):
 
     def test_read_error_is_not_a_pass(self):
         with mock.patch.object(pw, "measure", side_effect=PermissionError("C:/secret")):
-            receipt = pw.build_receipt(self.folder, "env:x")
+            receipt = pw.build_receipt(self.folder, ENV)
         self.assertEqual({f["status"] for f in receipt["files"]}, {"unreadable"})
         self.assertNotIn("secret", json.dumps(receipt))
 
 
 class Receipts(Case):
     def test_tampering_is_found(self):
-        good = pw.build_receipt(self.folder, "env:x")
-        self.assertEqual(pw.verify(good, "env:x"), [])
-        self.assertEqual(pw.verify(good, "env:y"), ["环境编号与 PE 回执不同"])
+        good = pw.build_receipt(self.folder, ENV)
+        self.assertEqual(pw.verify(good, ENV), [])
+        self.assertEqual(pw.verify(good, "env:" + "b" * 64), ["环境编号与 PE 回执不同"])
         for change in (lambda r: r["facts"]["files"][5].update(sha256="0" * 64),
                        lambda r: r["facts"]["files"][0].update(git_blob=None),
                        lambda r: r["files"][3].update(status="missing"),
@@ -165,6 +166,101 @@ class Receipts(Case):
             self.assertTrue(pw.verify(broken))
         for junk in (None, [], {}, "x"):
             self.assertTrue(pw.verify(junk))
+
+    def rejected(self, good, cases):
+        for name, change in cases.items():
+            with self.subTest(name):
+                broken = copy.deepcopy(good)
+                change(broken)
+                self.assertTrue(pw.verify(broken))
+                path = self.top / "broken.json"
+                path.write_text(json.dumps(broken), encoding="utf-8")
+                self.assertEqual(self.run_cli("verify", path)[0], 1)
+
+    def test_every_field_is_required_and_no_other_is_allowed(self):
+        good = pw.build_receipt(self.folder, ENV)
+        places = {"回执": lambda r: r, "facts": lambda r: r["facts"], "files": lambda r: r["files"][5],
+                  "小文件事实": lambda r: r["facts"]["files"][0], "权重事实": lambda r: r["facts"]["files"][5],
+                  "来源": lambda r: r["sources"]}
+        cases = {}
+        for label, place in places.items():
+            for key in place(good):
+                cases[f"{label} 缺 {key}"] = lambda r, place=place, key=key: place(r).pop(key)
+                cases[f"{label} 的 {key} 为空"] = lambda r, place=place, key=key: place(r).update({key: None})
+            cases[f"{label} 多出字段"] = lambda r, place=place: place(r).update(note="x")
+        del cases["权重事实 的 git_blob 为空"]  # 权重本来就没有这一项
+        self.rejected(good, cases)
+
+    def test_field_formats(self):
+        good = pw.build_receipt(self.folder, ENV)
+        cases = {}
+
+        def add(place, key, values):
+            for value in values:
+                cases[f"{key}={value!r:.40}"] = lambda r, value=value: place(r).update({key: value})
+
+        numbers = (-1, True, False, 1.0, "1", [], float("nan"))
+        add(lambda r: r["facts"], "free_mib", numbers)
+        add(lambda r: r["facts"], "unexpected_count", numbers)
+        add(lambda r: r["facts"]["files"][0], "bytes", numbers)
+        add(lambda r: r, "created_at", ("", "2026-12-26", "2026-12-26T19:33:26", "2026-12-26T19:33:26+08:00",
+                                        "2026-13-01T00:00:00Z", "2026-02-30T00:00:00Z", "2026-12-26T24:00:00Z",
+                                        "2026-12-26T19:33:26Z\n", "２０２６-12-26T19:33:26Z", 1, []))
+        digests = ("", "a" * 63, "a" * 65, "A" * 64, "g" * 64, "a" * 64 + "\n", 1, ["a" * 64])
+        add(lambda r: r["facts"]["files"][0], "sha256", digests)
+        add(lambda r: r["facts"]["files"][5], "sha256", digests)
+        add(lambda r: r["facts"]["files"][0], "git_blob", ("", "a" * 39, "A" * 40, 1))
+        add(lambda r: r["facts"]["files"][5], "git_blob", ("a" * 40, ""))
+        add(lambda r: r["sources"], pw.SOURCES[0], digests)
+        add(lambda r: r, "env_ref", ("", "a" * 64, "env:x", "env:" + "A" * 64, 1))
+        add(lambda r: r, "conclusion", ("PASS", True, ["pass"]))
+        add(lambda r: r["files"][0], "status", ("OK", True, ["ok"]))
+        add(lambda r: r["facts"]["files"][0], "state", ("ok", "digest", True, ["read"]))
+        for key in ("files", "facts", "sources"):
+            add(lambda r: r, key, ([], {}, "x", 1))
+        add(lambda r: r["facts"], "files", ({}, "x", [None] * 26))
+        self.rejected(good, cases)
+
+    def test_unread_file_cannot_carry_results(self):
+        (self.folder / UNET).unlink()
+        good = pw.build_receipt(self.folder, ENV)
+        place = next(i for i, f in enumerate(good["files"]) if f["status"] == "missing")
+        self.rejected(good, {key: lambda r, key=key, value=value: r["facts"]["files"][place].update({key: value})
+                             for key, value in (("bytes", 1), ("sha256", "a" * 64), ("git_blob", "a" * 40))})
+
+    def test_failed_receipts_still_recompute(self):
+        (self.folder / UNET).unlink()                                      # 缺件
+        (self.folder / VOCAB).write_bytes(b"")                             # 空文件，字节数为 0
+        config = self.folder / CANNY / "config.json"
+        config.write_bytes(config.read_bytes()[:-1] + b"!")                # 摘要不同
+        (self.folder / "left.partial").write_bytes(b"x")                   # 多余
+        original = pw.measure
+
+        def flaky(path, with_blob):
+            if path.parent.name == DEPTH and path.name == NAME:
+                raise PermissionError
+            return original(path, with_blob)
+
+        out = self.top / "failed.json"
+        with mock.patch.object(pw, "measure", flaky):
+            code = self.run_cli("collect", "--folder", self.folder, "--pe", self.pe, "--out", out)[0]
+        self.assertEqual(code, 1)
+        receipt = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(f["status"] for f in receipt["files"] if f["status"] != "ok"),
+                         ["digest", "length", "missing", "unreadable"])
+        self.assertEqual(pw.verify(receipt), [])
+        code, shown, _ = self.run_cli("verify", out, "--pe", self.pe)
+        self.assertEqual((code, shown.strip()), (1, "复算一致，结论 fail"))
+
+    def test_unreadable_json_is_refused(self):
+        text = json.dumps(pw.build_receipt(self.folder, ENV))
+        path = self.top / "bad.json"
+        for body in (b"", b"{", b"\xff\xfe", text[:-1].encode(), b"[" * 200000,
+                     text.replace('"conclusion"', '"conclusion": "fail", "conclusion"', 1).encode()):
+            path.write_bytes(body)
+            code, _, shown = self.run_cli("verify", path)
+            self.assertEqual(code, 2)
+            self.assertNotIn(str(self.top), shown)
 
     def test_command_line(self):
         out = self.top / "out" / "pw.json"
