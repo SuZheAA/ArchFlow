@@ -9,6 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 import uvicorn
+from alembic.util.exc import CommandError
 from sqlalchemy.exc import DatabaseError
 from fastapi.staticfiles import StaticFiles
 
@@ -58,6 +59,8 @@ def main():
                 app = create(args.data)
             else:
                 app = local_app(args.data, "local")
+        except CommandError:
+            parser.error("无法核对项目库的迁移版本。请检查主目录是否误选为校样库，核对程序版本和完整备份")
         except DatabaseError:
             parser.error("无法访问项目库，请检查占用情况和数据库完整性")
         except ProjectError as exc:

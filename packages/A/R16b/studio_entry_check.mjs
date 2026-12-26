@@ -29,8 +29,33 @@ try {
     await p.locator("aside.studio").waitFor();
     assert(await p.locator("aside.studio button").isHidden());
     await p.goto(origin+"/projects/#"+token);
-    await p.reload();
     const open=p.locator("aside.studio button");
+    await open.waitFor();
+    // 有效请求的结果在地址失效后才到达，不能重新显示旧入口。
+    await p.evaluate(()=>{
+      const original=Response.prototype.json;
+      Response.prototype.json=async function(){
+        const result=await original.call(this);
+        if(this.url.endsWith("/api/studio/sources")){
+          Response.prototype.json=original;
+          return new Promise(resolve=>{window.releaseSources=()=>resolve(result)});
+        }
+        return result;
+      };
+    });
+    await p.goto(origin+"/projects/#empty");
+    await open.waitFor({state:"detached"});
+    await p.goto(origin+"/projects/#"+token);
+    await p.waitForFunction(()=>!!window.releaseSources);
+    await p.goto(origin+"/projects/#invalid");
+    await p.waitForFunction(()=>location.hash==="#invalid");
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>{
+      window.releaseSources();
+      requestAnimationFrame(()=>resolve());
+    })));
+    assert(await open.isHidden());
+    await open.waitFor({state:"detached"});
+    await p.goto(origin+"/projects/#"+token);
     await open.waitFor();
     await p.getByLabel("新项目名称").fill("住宅 "+width);
     await p.getByRole("button",{name:/新建项目/}).click();

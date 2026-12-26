@@ -1,4 +1,4 @@
-import {createApp, ref, computed, onMounted} from "vue";
+import {createApp, ref, computed, onMounted, onUnmounted} from "vue";
 import "./style.css";
 import Panel from "./panel";
 
@@ -85,9 +85,13 @@ createApp({
     }
     const combined = import.meta.env.BASE_URL === "/projects/";
     const sources = ref(0);
-    const session = location.hash.slice(1);
+    let session = "";
+    let generation = 0;
     async function checkStudio() {
-      const token = session;
+      const currentCheck = ++generation;
+      sources.value = 0;
+      session = "";
+      const token = location.hash.slice(1);
       if (!combined || !/^[A-Za-z0-9_-]{43}$/.test(token)) return;
       try {
         const response = await fetch("/api/studio/sources", {
@@ -95,13 +99,27 @@ createApp({
         });
         if (!response.ok) return;
         const count = await response.json();
-        if (Number.isSafeInteger(count) && count > 0) sources.value = count;
-      } catch { sources.value = 0; }
+        if (currentCheck === generation && token === location.hash.slice(1)
+            && Number.isSafeInteger(count) && count > 0) {
+          session = token;
+          sources.value = count;
+        }
+      } catch { /* 已清空。迟到的失败不得覆盖新入口。 */ }
     }
     function openStudio() {
-      if (sources.value) window.open("/studio#" + session, "_blank", "noopener,noreferrer");
+      if (sources.value && session === location.hash.slice(1)) window.open("/studio#" + session, "_blank", "noopener,noreferrer");
     }
-    onMounted(() => { void refresh(); void checkStudio(); });
+    onMounted(() => {
+      void refresh();
+      if (combined) {
+        window.addEventListener("hashchange", checkStudio);
+        void checkStudio();
+      }
+    });
+    onUnmounted(() => {
+      generation++;
+      window.removeEventListener("hashchange", checkStudio);
+    });
     return {combined, sources, openStudio, enabled: import.meta.env.VITE_WORKBENCH==="1", shown, current, busy, draft, rename, archived, message, refresh, switchTab, open, create, update};
   },
   template: `
