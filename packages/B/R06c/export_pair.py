@@ -1,7 +1,7 @@
 #! python3
 """在 Rhino 8、9 中运行：相机只设一次，依次求解两版参数，各存一份模型并截一张图。
 
-步骤见 README.md。判定不在这里做，这里只如实记录，由 preview.py 离线核对。尚未在真实 Rhino 中运行过。
+步骤和真实宿主的运行情况见 README.md。判定不在这里做，这里只如实记录，由 preview.py 离线核对。
 """
 import hashlib
 import importlib.util
@@ -9,7 +9,7 @@ import json
 import os
 import traceback
 
-TOOL = {"name": "archflow-export-pair", "version": "0.1"}
+TOOL = {"name": "archflow-export-pair", "version": "0.2"}
 VIEW = "PERSP"
 OUTPUTS = ("{}.png", "{}.3dm")
 RUNS, DEFINITION = ["R00", "R01"], "definition.ghx"  # 文件名由此而来，请求不能改
@@ -71,7 +71,7 @@ def solve(doc, folder, run, gdoc, extracted, server, guids, versions, gh):
     return record, present(doc)
 
 
-def capture(doc, view, folder, run, baked, batch, gh, cam):
+def capture(doc, view, mode, folder, run, baked, batch, gh, cam):
     """保存当前模型并截图。此时文档里应当只有这一版的物件。不改相机。"""
     import Rhino
     import System.Drawing
@@ -82,14 +82,11 @@ def capture(doc, view, folder, run, baked, batch, gh, cam):
     count = len(present(doc))
     gh.require(doc.Write3dmFile(model, Rhino.FileIO.FileWriteOptions()), "模型没有保存成功")
     view.Redraw()
-    Rhino.RhinoApp.Wait()  # 让视口先画完。独立启动时曾出现线框外观
     points = corners(baked["mass"])
     shown = [viewport.WorldToClient(cam.point(p)) for _, p in points]
     gh.require(all(0 <= p.X <= size.Width and 0 <= p.Y <= size.Height for p in shown), "有定位点落在图外")
-    shot = Rhino.Display.ViewCapture()
-    shot.Width, shot.Height = size.Width, size.Height  # 与视口同尺寸，避免视锥改变
-    shot.DrawAxes = shot.DrawGrid = shot.DrawGridAxes = shot.TransparentBackground = False
-    bitmap = shot.CaptureToBitmap(view)
+    # 必须显式传入 mode。冷启动时 ViewCapture 和不带 mode 的重载即使等重绘也会出线框
+    bitmap = view.CaptureToBitmap(size, mode)  # 与视口同尺寸，避免视锥改变
     gh.require(bitmap is not None, "截图失败")
     bitmap.Save(image, System.Drawing.Imaging.ImageFormat.Png)
     # 截图之后再读相机，记录的是出图时的实际值
@@ -135,6 +132,8 @@ def run(folder):
     mode = Rhino.Display.DisplayModeDescription.FindByName("Shaded")
     gh.require(mode is not None, "找不到 Shaded 显示模式")
     viewport.DisplayMode = mode
+    # 按显示模式截图的接口没有网格和坐标轴开关，所以在视口上关掉
+    viewport.ConstructionGridVisible = viewport.ConstructionAxesVisible = viewport.WorldAxesVisible = False
     cam.aim(viewport, "perspective")  # 全程只设这一次
 
     versions = {"rhino_version": str(Rhino.RhinoApp.Version), "grasshopper_version": str(Grasshopper.Versioning.Version)}
@@ -153,7 +152,7 @@ def run(folder):
             result["runs"].append(record)
             try:
                 gh.require(record["baked"] is not None and record["baked"]["mass"] is not None, "没有可以出图的体块")
-                result["views"][r["run"]] = capture(doc, view, folder, r["run"], record["baked"], batch, gh, cam)
+                result["views"][r["run"]] = capture(doc, view, mode, folder, r["run"], record["baked"], batch, gh, cam)
             except Exception as e:
                 traceback.print_exc()
                 result["views"][r["run"]] = {"error": type(e).__name__}
