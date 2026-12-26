@@ -59,7 +59,7 @@ function clear() {
   $('output').querySelector('span').hidden=false;
   $('detail').textContent='';
   $('snapshot').hidden=true;
-  for(const id of ['version','brief','model','settings']) $(id).textContent='';
+  for(const id of ['version','brief','model','settings','choice','recorded']) $(id).textContent='';
   retry.hidden=true;
 }
 async function api(path, method='GET') {
@@ -107,6 +107,12 @@ async function load(mode) {
       $('settings').textContent=Array.isArray(data.settings)
         ? data.settings.map(s=>(s.name==='seed'?'种子':s.name)+' '+s.value).join(' · ') || '无参数'
         : '未提供';
+      const choices=new Map([['keep','保留'],['revise','修改'],['reject','舍弃']]);
+      $('choice').textContent=choices.get(data.decision)??'未提供';
+      const stamp=data.recorded_at;
+      $('recorded').textContent=typeof stamp==='string' &&
+        /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(stamp)
+        ? stamp.replace('T',' ').replace('Z',' UTC') : '未记录';
       $('snapshot').hidden=false;
       void labelVersions(id,data.version);
     }

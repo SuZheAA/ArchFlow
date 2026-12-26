@@ -15,7 +15,7 @@ button:disabled{opacity:.5}
 label{min-width:0}
 :focus-visible{outline:3px solid #269580}
 p,small{color:#536669;overflow-wrap:anywhere}
-#snapshot{display:grid;grid-template-columns:2fr .8fr 1.2fr 1fr;gap:12px;padding:14px 16px;margin:0 0 16px;background:#e5efeb;border-radius:8px;overflow-wrap:anywhere}
+#snapshot{display:grid;grid-template-columns:1.6fr .8fr 1.4fr;gap:12px;padding:14px 16px;margin:0 0 16px;background:#e5efeb;border-radius:8px;overflow-wrap:anywhere}
 #snapshot span{display:block;font-size:13px;color:#43605b;margin-bottom:3px}
 #snapshot code{font-size:13px}
 .feedback{min-height:52px;border-top:1px solid #ccd6d3;padding:10px 0}
@@ -31,7 +31,7 @@ figure div.large{display:block}
 [hidden]{display:none!important}
 @media(max-width:780px){
  #snapshot{grid-template-columns:1fr 1fr}
- #snapshot>div:first-child{grid-column:1/-1}
+ #snapshot>div:first-child,#snapshot>div:last-child{grid-column:1/-1}
  .pair{grid-template-columns:minmax(0,1fr)}
  .bar,figcaption{gap:8px}
  h1{flex-basis:100%}
