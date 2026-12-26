@@ -107,3 +107,24 @@ async def local_http(tmp_path):
         assert result.headers["Cache-Control"] == "no-store"
         assert result.headers["Content-Type"] == "image/png"
         assert result.content == card.read(2, "output")[1]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_archive_is_read_only_and_still_checks_files(tmp_path, failed):
+    card, view = panel(tmp_path, failed=failed)
+    ws, pid = card.flow.archive.ws, card.pid
+    _, _, other = ready(card.flow, pid, "SU-O")
+    normal_path = ws.scope(pid, "files") / view["normalization"]["asset_id"]
+    expected = card.read(1, "original")
+    ws.update(pid, expected=ws.open(pid)["updated_at"], archive=True)
+    assert card.read()["archived"] and not card.read()["retryable"]
+    assert card.read(1, "original") == expected
+    if not failed:
+        assert card.read(1, "output")[0]["role"] == "output"
+    with pytest.raises(ProjectError):
+        card.retry(1)
+    with pytest.raises(ProjectError):
+        Preview(card.flow, pid, other, card.rid).read()
+    normal_path.write_bytes(b"broken")
+    with pytest.raises(ProjectError, match="DIGEST_MISMATCH"):
+        card.read(1, "original")

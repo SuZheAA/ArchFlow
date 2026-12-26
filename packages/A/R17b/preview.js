@@ -71,7 +71,7 @@ async function load(mode) {
     $('output').querySelector('span').hidden=!!data.output;
     $('detail').textContent=[data.host==='rhino'?'Rhino':'SketchUp',
       data.projection==='perspective'?'透视':'平行',data.run].join(' · ');
-    status.textContent=['尝试 #'+row.number,labels[row.status],row.error,
+    status.textContent=[data.archived?'已归档 · 只读':null,'尝试 #'+row.number,labels[row.status],row.error,
       data.effective?'有效结果 #'+data.effective:'暂无有效结果',
       '本次迟到回执 '+row.late+' 条'].filter(Boolean).join(' · ');
     retry.hidden=!data.retryable;
