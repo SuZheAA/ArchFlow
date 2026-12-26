@@ -56,7 +56,11 @@ async function load(mode) {
   try {
     if (!slot.options.length) {
       const n=await (await api('count')).json();
+      const initial=new URLSearchParams(location.search).get('slot');
+      if(initial!==null && (!/^(0|[1-9]\d*)$/.test(initial) || Number(initial)>=n))
+        throw Error('slot');
       for(let i=0;i<n;i++) slot.add(new Option('任务 '+(i+1),String(i)));
+      if(initial!==null) slot.value=initial;
     }
     const id=slot.value;
     const r=mode==='retry' ? await api(id+'/'+attempt.value+'/retry','POST')

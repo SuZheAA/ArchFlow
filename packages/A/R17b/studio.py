@@ -1,0 +1,151 @@
+"""只在独立模拟库启用。沿用 R17b 的本机令牌、只读原图与尝试预览。"""
+import argparse
+import json
+import sqlite3
+from pathlib import Path
+from secrets import token_urlsafe
+from threading import Lock
+
+from fastapi import Response
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import SQLAlchemyError
+
+from packages.A.R04c.workflow import Workflow, CID, capability
+from packages.A.R16b.projects import Projects, ProjectError
+from .preview import Preview, application
+
+
+class Submit(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    source: int = Field(ge=0)
+    configuration: str = Field(pattern="^[0-9a-f]{64}$")
+    seed: int = Field(ge=0, lt=2**32)
+    confirmed: bool
+
+
+def studio(flow, pid, keys, port, token):
+    """keys 只能由本机操作者指定。客户端不能增加素材、模板或适配器。"""
+    sources = tuple(keys)
+    if not sources or not token:
+        raise ProjectError("APPROVAL_MISSING")
+    panels = []
+    app = application(panels, port, token)
+    serial = Lock()
+
+    @app.exception_handler(sqlite3.DatabaseError)
+    @app.exception_handler(SQLAlchemyError)
+    @app.exception_handler(OSError)
+    async def storage_error(request, exc):
+        return Response(status_code=503)
+
+    def load(i):
+        if not 0 <= i < len(sources):
+            raise ProjectError("REF_MISSING")
+        config = flow.configs.load(pid, sources[i])
+        req = config["request"]
+        if (config["mode"] != "simulated" or config["capability"] != capability()
+                or req["task"] != "image_to_image" or req["capability_id"] != CID):
+            raise ProjectError("SOURCE_MISMATCH")
+        return req, config["reference"]
+
+    @app.get("/api/studio/sources")
+    def count():
+        return len(sources)
+
+    @app.get("/api/studio/source")
+    def source(index: int):
+        req, ref = load(index)
+        view = ref["view"]
+        return dict(configuration=sources[index], host=view["host"]["kind"],
+                    projection=view["projection"], sha256=ref["original_sha256"],
+                    version=req["brief"]["version"], prompt=req["prompt"]["positive"],
+                    seed=req["settings"][0]["value"], model=capability()["model"]["model_id"])
+
+    @app.get("/api/studio/image")
+    def original(index: int):
+        _, ref = load(index)
+        row, data = flow.archive.read(pid, ref["view"]["asset_id"])
+        if row["sha256"] != ref["original_sha256"]:
+            raise ProjectError("DIGEST_MISMATCH")
+        return Response(data, media_type=row["media_type"])
+
+    @app.post("/api/studio/submit")
+    def submit(body: Submit):
+        with serial:
+            req, _ = load(body.source)
+            if not body.confirmed or body.configuration != sources[body.source]:
+                raise ProjectError("SOURCE_MISMATCH")
+            brief = req["brief"]
+            key = flow.configure(pid, brief["design_brief_id"], brief["version"],
+                                 req["source_view_id"], body.seed)
+            item, created = flow.submit(pid, key, "studio-" + key)
+            rid = item["run"]["run_id"]
+            if created:
+                flow.execute(pid, key, rid, 1)
+            panel = Preview(flow, pid, key, rid)
+            state = panel.read()
+            slot = next((i for i, p in enumerate(panels) if p.rid == rid), len(panels))
+            if slot == len(panels):
+                panels.append(panel)
+            return dict(slot=slot, run=rid, created=created, configuration=key,
+                        status=state["attempts"][-1]["status"], simulated=True)
+
+    @app.get("/studio")
+    def page():
+        return FileResponse(Path(__file__).with_name("studio.html"))
+
+    @app.get("/studio.js")
+    def script():
+        return FileResponse(Path(__file__).with_name("studio.js"), media_type="text/javascript")
+
+    @app.get("/studio.css")
+    def style():
+        return FileResponse(Path(__file__).with_name("studio.css"), media_type="text/css")
+
+    return app
+
+
+def main():
+    cli = argparse.ArgumentParser(description="仅对已备份的独立 R04c 模拟库写入校样", allow_abbrev=False)
+    cli.add_argument("root", type=Path)
+    cli.add_argument("records", nargs="+")
+    cli.add_argument("--port", type=int, default=8731)
+    cli.add_argument("--allow-simulated-write", action="store_true", required=True)
+    args = cli.parse_args()
+    root = args.root
+    db = root / "isolated"
+    if (not root.is_absolute() or not (db / "archflow.db").is_file()
+            or not 1024 <= args.port <= 65535):
+        cli.error("请核对本地模拟库和端口")
+    try:
+        projects = Projects(db)
+        if not (db / "archflow.db").stat().st_size:
+            cli.error("项目库为空")
+        flow = Workflow(projects.for_owner("local"))
+        pid, keys = None, []
+        for name in args.records:
+            path = root / name
+            if (Path(name).name != name or ":" in name or not name.endswith(".json")
+                    or not path.is_file() or path.resolve() != path):
+                cli.error("请选择本目录的任务 JSON 文件")
+            data = json.loads(path.read_bytes())
+            run = (data.get("record") or data["result"])["run"]
+            if pid is not None and pid != run["project_id"]:
+                cli.error("请选择同一项目中的记录")
+            pid = run["project_id"]
+            key = data["configuration"]
+            flow.configs.load(pid, key)
+            Preview(flow, pid, key, run["run_id"]).read()
+            keys.append(key)
+    except (ProjectError, SQLAlchemyError, sqlite3.DatabaseError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        cli.error("读取失败，请核对项目、记录和授权")
+    import uvicorn
+    token = token_urlsafe(32)
+    app = studio(flow, pid, keys, args.port, token)
+    print(f"本机离线模拟 http://127.0.0.1:{args.port}/studio#{token}", flush=True)
+    uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False, proxy_headers=False)
+
+
+if __name__ == "__main__":
+    main()

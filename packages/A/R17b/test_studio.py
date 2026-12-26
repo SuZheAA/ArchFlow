@@ -1,0 +1,153 @@
+import asyncio
+from hashlib import sha256
+
+import httpx
+import pytest
+
+from packages.A.R04c.test_workflow import project, ready, w
+from packages.A.R16e.jobs import Jobs
+from packages.A.R17b.studio import studio
+
+ORIGIN = "http://127.0.0.1:8731"
+AUTH = {"Origin": ORIGIN, "X-Preview": "only-for-tests"}
+
+
+def client(app):
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN)
+
+
+def case(root, kind="RH-P"):
+    flow, pid = project(root)
+    view, _, key = ready(flow, pid, kind)
+    app = studio(flow, pid, [key], 8731, AUTH["X-Preview"])
+    return flow, pid, view, key, app
+
+
+def body(key, seed=0):
+    return dict(source=0, seed=seed, configuration=key, confirmed=True)
+
+
+@pytest.mark.parametrize("kind", ["RH-P", "RH-O", "SU-P", "SU-O"])
+def test_run_reopen_and_revoke(tmp_path, kind):
+    flow, pid, view, key, app = case(tmp_path, kind)
+
+    async def check():
+        async with client(app) as c:
+            assert (await c.get("/api/studio/sources")).status_code == 403
+            c.headers.update(AUTH)
+            meta = (await c.get("/api/studio/source?index=0")).json()
+            assert meta["configuration"] == key and meta["seed"] == 42
+            assert meta["prompt"] == flow.configs.load(pid, key)["request"]["prompt"]["positive"]
+            original = await c.get("/api/studio/image?index=0")
+            assert original.headers["cache-control"] == "no-store"
+            assert sha256(original.content).hexdigest() == meta["sha256"]
+            replies = await asyncio.gather(*(c.post("/api/studio/submit", json=body(key)) for _ in range(3)))
+            rows = [r.json() for r in replies]
+            assert sum(r["created"] for r in rows) == 1
+            assert {r["slot"] for r in rows} == {0}
+            assert len({r["run"] for r in rows}) == 1
+            assert all(r["simulated"] and r["status"] == "succeeded" for r in rows)
+            assert (await c.get("/api/0/1/original")).content == original.content
+            assert (await c.get("/api/0/1/output")).content.startswith(b"\x89PNG")
+            changed = (await c.post("/api/studio/submit", json=body(key, 2**32-1))).json()
+            assert changed["slot"] == 1 and changed["run"] != rows[0]["run"]
+            assert (await c.get("/api/1")).json()["run"] == changed["run"]
+        other = studio(flow, pid, [key], 8731, AUTH["X-Preview"])
+        async with client(other) as c:
+            c.headers.update(AUTH)
+            again = (await c.post("/api/studio/submit", json=body(key))).json()
+            assert not again["created"] and again["run"] == rows[0]["run"]
+            flow.archive.revoke(pid, view["asset_id"])
+            for path in ("studio/image?index=0", "studio/source?index=0", "0/1/output"):
+                assert (await c.get("/api/" + path)).status_code == 409
+            assert (await c.post("/api/studio/submit", json=body(key, 7))).status_code == 409
+            assert len(Jobs(flow.archive.ws).list(pid)) == 2
+    asyncio.run(check())
+
+
+def test_reject_unbound_and_unconfirmed(tmp_path):
+    flow, pid, _, key, app = case(tmp_path)
+
+    async def check():
+        async with client(app) as c:
+            path = "/api/studio/submit"
+            for headers in ({}, {"X-Preview": AUTH["X-Preview"]}, dict(AUTH, Origin="https://example.invalid"),
+                            dict(AUTH, Host="localhost"), dict(AUTH, **{"Sec-Fetch-Site": "cross-site"})):
+                assert (await c.post(path, json=body(key), headers=headers)).status_code == 403
+            c.headers.update(AUTH)
+            for override in ({"source": 1}, {"configuration": "0"*64}, {"confirmed": False}):
+                assert (await c.post(path, json=dict(body(key), **override))).status_code == 409
+            for override in ({"seed": True}, {"seed": -1}, {"seed": 2**32}, {"seed": "1"},
+                             {"confirmed": 1}, {"model": "other"}, {"project_id": pid}):
+                assert (await c.post(path, json=dict(body(key), **override))).status_code == 422
+            assert (await c.get("/api/studio/source?index=-1")).status_code == 409
+            assert not Jobs(flow.archive.ws).list(pid)
+    asyncio.run(check())
+
+
+def test_failed_run_stays_visible_and_retries_once(tmp_path, monkeypatch):
+    flow, pid, _, key, app = case(tmp_path)
+
+    async def check():
+        async with client(app) as c:
+            c.headers.update(AUTH)
+            with monkeypatch.context() as m:
+                def fail(*args):
+                    raise MemoryError()
+                m.setattr(w, "simulate", fail)
+                row = (await c.post("/api/studio/submit", json=body(key))).json()
+            assert row["status"] == "failed"
+            assert (await c.get("/api/0")).json()["attempts"][0]["error"] == "OUT_OF_MEMORY"
+            saved = (await c.post("/api/0/1/retry")).json()
+            assert saved["effective"] == 2 and not saved["retryable"]
+            assert (await c.post("/api/0/1/retry")).status_code == 409
+            assert len(Jobs(flow.archive.ws).list(pid)) == 1
+    asyncio.run(check())
+
+
+def test_cannot_mix_project_or_confirm_other_view(tmp_path):
+    flow, pid, _, key, _ = case(tmp_path)
+    _, _, second = ready(flow, pid, "SU-O")
+    other = flow.archive.ws.create("隔离")["project_id"]
+
+    async def check():
+        async with client(studio(flow, pid, [key, second], 8731, AUTH["X-Preview"])) as c:
+            c.headers.update(AUTH)
+            assert (await c.post("/api/studio/submit", json=body(second))).status_code == 409
+            assert (await c.get("/api/studio/sources")).json() == 2
+        async with client(studio(flow, other, [key], 8731, AUTH["X-Preview"])) as c:
+            c.headers.update(AUTH)
+            assert (await c.get("/api/studio/image?index=0")).status_code == 409
+            assert (await c.post("/api/studio/submit", json=body(key))).status_code == 409
+        assert not Jobs(flow.archive.ws).list(pid)
+        assert not Jobs(flow.archive.ws).list(other)
+
+    asyncio.run(check())
+
+
+def test_cli_requires_deliberate_local_write(tmp_path, monkeypatch, capsys):
+    from packages.A.R17b.studio import main
+    import json
+    import sys
+    import uvicorn
+
+    flow, pid, _, key, _ = case(tmp_path / "isolated")
+    item, _ = flow.submit(pid, key, "initial")
+    (tmp_path / "entry.json").write_text(json.dumps(dict(record=item, configuration=key)), encoding="utf-8")
+    called = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **options: called.append(options))
+    args = ["studio", str(tmp_path), "entry.json"]
+    flag = "--allow-simulated-write"
+    for argv in [args, args + ["--allow"], args + [flag, "--port", "2"],
+                 args[:-1] + ["../entry.json", flag]]:
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 2
+        assert not called
+    monkeypatch.setattr(sys, "argv", args + [flag])
+    main()
+    assert len(called) == 1 and called[0]["host"] == "127.0.0.1"
+    assert not called[0]["access_log"] and not called[0]["proxy_headers"]
+    assert "/studio#" in capsys.readouterr().out
+    assert Jobs(flow.archive.ws).list(pid) == [item]
