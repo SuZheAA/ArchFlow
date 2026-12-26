@@ -16,6 +16,7 @@ summary{cursor:pointer}
 #fields{margin:0;min-width:0;border:0;padding:0}
 #candidate{font-weight:600;color:#0a6055;overflow-wrap:anywhere}
 .choices{display:flex;gap:0 20px;flex-wrap:wrap}
+.choices label,#parent{max-width:100%;min-width:0}
 #revision input[type=text]{display:block;width:100%;font:inherit;margin-top:4px;padding:8px;border:1px solid #a4b9b6;border-radius:6px}
 #validation:empty{display:none}
 #validation{color:#8b3218}

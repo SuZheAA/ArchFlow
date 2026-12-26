@@ -25,7 +25,7 @@ class Submit(BaseModel):
     confirmed: bool
 
 
-def studio(flow, pid, keys, port, token, *, allow_version_save=False):
+def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_parents=()):
     """keys 只能由本机操作者指定。客户端不能增加素材、模板或适配器。"""
     sources = tuple(keys)
     if not sources or not token:
@@ -33,10 +33,12 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False):
     panels = []
     app = application(panels, port, token)
     serial = Lock()
-    register = None
+    register = choices = None
+    if resume_parents and not allow_version_save:
+        raise ProjectError("APPROVAL_MISSING")
     if allow_version_save:
         from .studio_versions import install
-        register = install(app, flow, pid, panels, serial)
+        register, choices = install(app, flow, pid, panels, serial, sources, resume_parents)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request, exc):
@@ -67,10 +69,15 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False):
     def source(index: int):
         req, ref = load(index)
         view = ref["view"]
-        return dict(configuration=sources[index], host=view["host"]["kind"],
-                    projection=view["projection"], sha256=ref["original_sha256"],
-                    version=req["brief"]["version"], prompt=req["prompt"]["positive"],
-                    seed=req["settings"][0]["value"], model=capability()["model"]["model_id"])
+        result = dict(configuration=sources[index], host=view["host"]["kind"],
+                      projection=view["projection"], sha256=ref["original_sha256"],
+                      version=req["brief"]["version"], prompt=req["prompt"]["positive"],
+                      seed=req["settings"][0]["value"], model=capability()["model"]["model_id"])
+        if choices:
+            parents = choices(sources[index])
+            if parents:
+                result["parents"] = parents
+        return result
 
     @app.get("/api/studio/image")
     def original(index: int):
@@ -132,7 +139,12 @@ def main():
     cli.add_argument("--allow-simulated-write", action="store_true", required=True)
     cli.add_argument("--allow-version-save", action="store_true",
                      help="仅在已准备好 R08a 的隔离库启用版本保存，不迁移数据库")
+    cli.add_argument("--resume-parent", nargs=2, action="append", default=[], metavar=("RECORD", "VERSION"),
+                     help="为已选任务指定完整的历史父版号，可重复，不自动选中")
     args = cli.parse_args()
+    if args.resume_parent and (not args.allow_version_save or
+                               any(name not in args.records for name, _ in args.resume_parent)):
+        cli.error("恢复父版须启用版本保存并指定已选任务文件")
     root = args.root
     db = root / "isolated"
     if (not root.is_absolute() or not (db / "archflow.db").is_file()
@@ -159,7 +171,10 @@ def main():
             Preview(flow, pid, key, run["run_id"]).read()
             keys.append(key)
         token = token_urlsafe(32)
-        app = studio(flow, pid, keys, args.port, token, allow_version_save=args.allow_version_save)
+        selected = dict(zip(args.records, keys))
+        parents = [(selected[name], version) for name, version in args.resume_parent]
+        app = studio(flow, pid, keys, args.port, token, allow_version_save=args.allow_version_save,
+                     resume_parents=parents)
     except (ProjectError, SQLAlchemyError, sqlite3.DatabaseError, OSError, ValueError, TypeError, KeyError, AttributeError):
         cli.error("读取失败，请核对项目、记录、授权和所需的库版本")
     import uvicorn
