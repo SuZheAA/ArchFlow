@@ -451,6 +451,14 @@ def verify(record, bound: dict | None = None) -> list[str]:
         return ["记录结构不完整，无法复算"]
 
 
+def check_output(out: Path) -> None:
+    """源码可能是没有 .git 的解压副本，所以除了查 .git，还要直接比对源码根目录。"""
+    if out.is_relative_to(ROOT):
+        raise ValueError("记录不得写入源码目录")
+    if out.exists() or any((parent / ".git").exists() for parent in out.parents):
+        raise ValueError("记录须是新文件，并放在仓库之外")
+
+
 def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -479,8 +487,7 @@ def main(argv=None) -> int:
                 return 1
         else:
             out = args.out.resolve()
-            if out.exists() or any((parent / ".git").exists() for parent in out.parents):
-                raise ValueError("记录须是新文件，并放在仓库之外")
+            check_output(out)
             if args.command == "idle":
                 plan, bound = PLANS["idle"], bindings(args.pe, args.pw)
                 with args.reservations.open(encoding="utf-8-sig", newline="") as handle:

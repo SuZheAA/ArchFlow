@@ -3,6 +3,9 @@ import contextlib
 import copy
 import io
 import json
+import shutil
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -381,7 +384,41 @@ class GateTest(unittest.TestCase):
             self.assertIn("不代表 PM 通过", text)
             self.assertEqual(self.run_main("verify", self.top / "idle.json", "--pe", pe_path, "--pw", pw_path)[0], 0)
             self.assertEqual(self.run_main(*args, self.top / "idle.json")[0], 2)  # 不覆盖
-            self.assertEqual(self.run_main(*args, pm.ROOT / "idle.json")[0], 2)  # 不写入仓库
+
+    def test_never_writes_into_sources(self):
+        """在没有 .git 的源码副本里运行。即使检查失效，也只会写进临时副本，不会污染真正的源码。"""
+        copy_root = self.top / "archive"
+        for name in ("packages/A/GPU", "packages/B/PE", "packages/B/PM", "packages/B/PW", "packages/B/EXP/worker.py"):
+            source, target = pm.ROOT / name, copy_root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_dir():
+                shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__"))
+            else:
+                shutil.copy2(source, target)
+        (copy_root / "empty").mkdir()
+        other = self.top / "other"
+        (other / ".git").mkdir(parents=True)
+        self.assertFalse(any((parent / ".git").exists() for parent in (copy_root, *copy_root.parents)))
+
+        def files():
+            return sorted(path for path in self.top.rglob("*") if path.is_file())
+
+        def run(*args):
+            done = subprocess.run([sys.executable, "-B", "-m", "packages.B.PM.baseline", *map(str, args)], cwd=copy_root,
+                                  env=pe.probe_environment(), capture_output=True, timeout=60)
+            return done.returncode, done.stderr.decode("utf-8")
+
+        before = files()
+        for out, reason in ((copy_root / "x.json", "源码目录"), (copy_root / "empty" / "x.json", "源码目录"),
+                            (copy_root / "empty" / ".." / "x.json", "源码目录"), (other / "x.json", "仓库之外")):
+            for command in (("rehearse",), ("idle", "--pe", "none.json", "--pw", "none.json")):
+                with self.subTest(out=out.relative_to(self.top), command=command[0]):
+                    code, text = run(*command, "--out", out)
+                    self.assertEqual((code, reason in text), (2, True), text)
+                    self.assertEqual(files(), before)
+        # 同一副本写到外面仍可用，说明上面的拒绝不是因为副本不完整
+        self.assertEqual(run("rehearse", "--out", self.top / "x.json"), (0, ""))
+        self.assertEqual(run("rehearse", "--out", self.top / "x.json")[0], 2)  # 不覆盖
 
     def test_read_gpu(self):
         for reply, used in (((0, "500, 7600, 8188, 3\n"), 500), ((0, "500, [N/A], 8188, 3\n"), None), ((None, ""), None), ((9, "x"), None)):
