@@ -2,8 +2,77 @@ const el=id=>document.getElementById(id);
 const token=location.hash.slice(1), source=el('source'), seed=el('seed'), image=el('image');
 const confirm=el('confirm'), open=el('open'), note=el('note');
 let snapshot=null, busy=false;
+const revision=el('revision'), parentSelect=el('parent'), reopen=el('reopen');
+const parents=new Map();
+let candidate=null;
+function clearReceipt() {
+  el('receipt').textContent='';
+  reopen.hidden=true;
+  reopen.removeAttribute('href');
+}
+function clearRevision() {
+  candidate=null;
+  revision.reset();
+  revision.hidden=true;
+  el('fields').disabled=true;
+  el('candidate').textContent='';
+  parentSelect.length=1;
+  clearReceipt();
+}
+function offer(row) {
+  candidate={slot:row.slot,configuration:row.configuration,run:row.run,attempt:row.attempt};
+  el('candidate').textContent=el('host').textContent+' · 种子 '+seed.value+' · 尝试 '+row.attempt;
+  for(const [id,item] of parents) {
+    if(item.source===snapshot) parentSelect.add(new Option(item.label,id));
+  }
+  open.target='_blank';
+  open.rel='noopener';
+  revision.hidden=false;
+}
+function updateSave() {
+  el('fields').disabled=busy || !candidate;
+  el('save').disabled=busy || !candidate || !el('approve').checked ||
+    !el('decision').value || !el('reason').value.trim() || !el('comment').value.trim();
+}
+revision.oninput=event=>{
+  if(event.target!==el('approve')) el('approve').checked=false;
+  clearReceipt();
+  updateSave();
+};
+revision.onsubmit=async event=>{
+  event.preventDefault();
+  if(busy || !candidate || el('save').disabled) return;
+  const selected=candidate;
+  const data={...selected,confirmed:el('approve').checked,parent:parentSelect.value || null,
+    decision:el('decision').value,reason:el('reason').value,comment:el('comment').value};
+  lock(true);
+  el('approve').checked=false;
+  clearReceipt();
+  el('receipt').textContent='正在保存并核对版本…';
+  try {
+    const row=await (await api('save',data)).json();
+    if(candidate!==selected) return;
+    if(!row.simulated) throw Error('mode');
+    if(!parents.has(row.version)) {
+      const label='种子 '+seed.value+' · '+el('decision').selectedOptions[0].textContent+
+        ' · '+row.version.slice(0,12);
+      parents.set(row.version,{source:snapshot,label});
+      parentSelect.add(new Option(label,row.version));
+    }
+    el('receipt').textContent='已保存 · 项目 '+row.project+' · 版本 '+row.version;
+    reopen.href='/?slot='+row.slot+'#'+token;
+    reopen.hidden=false;
+  } catch {
+    if(candidate===selected) {
+      parents.clear();
+      clear();
+      note.textContent='版本保存结果未确认。请重新核对授权和输入。原样重交会复用相同版本。';
+    }
+  } finally {lock(false);}
+};
 function lock(on) {
   busy=on;
+  updateSave();
   source.disabled=on || source.options.length===0;
   el('reload').disabled=on;
   confirm.disabled=seed.disabled=on || !snapshot;
@@ -11,6 +80,8 @@ function lock(on) {
 }
 function reset() {
   confirm.checked=false;
+  clearRevision();
+  open.removeAttribute('target');
   open.hidden=true;
   el('recovery').open=false;
   el('recovery').hidden=true;
@@ -66,6 +137,7 @@ async function refresh() {
     snapshot=data.configuration;
     note.textContent='已核对原图和登记摘要。';
   } catch {
+    parents.clear();
     clear();
     note.textContent='无法核对原图或配置，请检查授权和本机服务。';
   } finally {lock(false);}
@@ -88,8 +160,10 @@ el('edit').onsubmit=async event=>{
       el('recovery').hidden=false;
     }
     open.href='/?slot='+row.slot+'#'+token;
+    if(row.can_save && row.status==='succeeded') offer(row);
     open.hidden=false;
   } catch {
+    parents.clear();
     clear();
     note.textContent='提交结果未确认，请重新核对。再次提交相同配置不会自动重试。';
   } finally {lock(false);}
@@ -98,6 +172,6 @@ source.onchange=refresh;
 el('reload').onclick=refresh;
 seed.oninput=()=>{reset();lock(busy);};
 confirm.onchange=()=>lock(busy);
-window.addEventListener('pagehide',clear);
+window.addEventListener('pagehide',()=>{parents.clear();clear();});
 window.addEventListener('pageshow',e=>{if(e.persisted) refresh();});
 refresh();

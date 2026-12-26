@@ -38,6 +38,26 @@
 <a id="open" hidden>查看原图与校样</a>
 </form>
 </section>
+<form id="revision" hidden autocomplete="off">
+<h2>保存模拟版本</h2>
+<p>请先在新标签页查看校样。版本只记录本机模拟结果和取舍，不会重新生成。父版用于追溯设计，不改变模型输入。</p>
+<fieldset id="fields" disabled>
+<legend id="candidate"></legend>
+<div class="choices">
+<label>设计父版 <select id="parent"><option value="">无 · 新建分支起点</option></select></label>
+<label>本次取舍 <select id="decision" required>
+<option value="">请选择</option><option value="keep">保留</option>
+<option value="revise">修改</option><option value="reject">舍弃</option>
+</select></label>
+</div>
+<label>理由 <input id="reason" type="text" maxlength="1000" required></label>
+<label>评语 <input id="comment" type="text" maxlength="1000" required></label>
+<label><input id="approve" type="checkbox" required> 已核对本次尝试，同意将取舍、理由和评语写入独立模拟库</label>
+<button id="save" type="submit" disabled>保存版本</button>
+</fieldset>
+<p id="receipt" role="status"></p>
+<a id="reopen" target="_blank" rel="noopener" hidden>只读查看已存版本</a>
+</form>
 </main>
 </body>
 </html>

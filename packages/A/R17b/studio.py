@@ -25,7 +25,7 @@ class Submit(BaseModel):
     confirmed: bool
 
 
-def studio(flow, pid, keys, port, token):
+def studio(flow, pid, keys, port, token, *, allow_version_save=False):
     """keys 只能由本机操作者指定。客户端不能增加素材、模板或适配器。"""
     sources = tuple(keys)
     if not sources or not token:
@@ -33,6 +33,10 @@ def studio(flow, pid, keys, port, token):
     panels = []
     app = application(panels, port, token)
     serial = Lock()
+    register = None
+    if allow_version_save:
+        from .studio_versions import install
+        register = install(app, flow, pid, panels, serial)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request, exc):
@@ -91,7 +95,8 @@ def studio(flow, pid, keys, port, token):
                 flow.execute(pid, key, rid, 1)
             panel = Preview(flow, pid, key, rid)
             state = panel.read()
-            slot = next((i for i, p in enumerate(panels) if p.rid == rid), len(panels))
+            slot = next((i for i, p in enumerate(panels) if isinstance(p, Preview) and p.rid == rid),
+                        len(panels))
             if slot == len(panels):
                 panels.append(panel)
             current = state["attempts"][-1]
@@ -99,6 +104,9 @@ def studio(flow, pid, keys, port, token):
                           status=current["status"], simulated=True)
             if current["status"] == "running":
                 result.update(project=pid, attempt=current["number"])
+            if register is not None and current["status"] == "succeeded":
+                register(slot, state["effective"], sources[body.source])
+                result.update(can_save=True, attempt=state["effective"])
             return result
 
     @app.get("/studio")
@@ -122,6 +130,8 @@ def main():
     cli.add_argument("records", nargs="+")
     cli.add_argument("--port", type=int, default=8731)
     cli.add_argument("--allow-simulated-write", action="store_true", required=True)
+    cli.add_argument("--allow-version-save", action="store_true",
+                     help="仅在已准备好 R08a 的隔离库启用版本保存，不迁移数据库")
     args = cli.parse_args()
     root = args.root
     db = root / "isolated"
@@ -148,11 +158,11 @@ def main():
             flow.configs.load(pid, key)
             Preview(flow, pid, key, run["run_id"]).read()
             keys.append(key)
+        token = token_urlsafe(32)
+        app = studio(flow, pid, keys, args.port, token, allow_version_save=args.allow_version_save)
     except (ProjectError, SQLAlchemyError, sqlite3.DatabaseError, OSError, ValueError, TypeError, KeyError, AttributeError):
-        cli.error("读取失败，请核对项目、记录和授权")
+        cli.error("读取失败，请核对项目、记录、授权和所需的库版本")
     import uvicorn
-    token = token_urlsafe(32)
-    app = studio(flow, pid, keys, args.port, token)
     print(f"本机离线模拟 http://127.0.0.1:{args.port}/studio#{token}", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False, proxy_headers=False)
 
