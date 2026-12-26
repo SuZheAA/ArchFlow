@@ -18,6 +18,7 @@ function clearRevision() {
   el('fields').disabled=true;
   el('candidate').textContent='';
   parentSelect.length=1;
+  el('parentId').textContent='';
   clearReceipt();
 }
 function offer(row) {
@@ -49,6 +50,7 @@ function validateText() {
 }
 function updateSave() {
   const valid=validateText();
+  el('parentId').textContent=parentSelect.value?'父版号 '+parentSelect.value:'';
   el('fields').disabled=busy || !candidate;
   el('save').disabled=!valid || busy || !candidate || !el('approve').checked ||
     !el('decision').value || !el('reason').value.trim() || !el('comment').value.trim();
@@ -154,6 +156,10 @@ async function refresh() {
     el('meta').textContent='提示 v'+data.version+' · '+data.model;
     seed.value=String(data.seed);
     snapshot=data.configuration;
+    for(const item of data.parents??[]) {
+      const label='已核对历史版 · 种子 '+item.seed+' · '+item.version.slice(0,12);
+      parents.set(item.version,{source:snapshot,label});
+    }
     note.textContent='已核对原图和登记摘要。';
   } catch {
     parents.clear();

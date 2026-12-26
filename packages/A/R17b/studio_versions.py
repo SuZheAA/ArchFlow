@@ -1,4 +1,4 @@
-"""校样页可选的版本写入口。服务只认当前会话中已核对成功的任务。"""
+"""校样页可选的版本写入口。仅保存当前成功回执。可在启动时点名历史父版。"""
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -21,7 +21,21 @@ class Save(BaseModel):
     confirmed: bool
 
 
-def install(app, flow, pid, panels, serial):
+def _verify_parent(flow, pid, source, version):
+    # 重开校验整包与来源授权。父链每一版只允许种子与选定配置不同。
+    base = flow.configs.load(pid, source)
+    bundle = Version(flow, pid, version).restore()
+    for node in bundle["chain"]:
+        cfg = flow.configs.load(pid, node["candidate"]["configuration"])
+        req = cfg["request"]
+        settings = req["settings"]
+        if (len(settings) != 1 or settings[0]["name"] != "seed" or settings[0]["source"] != "explicit"
+                or dict(cfg, request=dict(req, settings=base["request"]["settings"])) != base):
+            raise ProjectError("SOURCE_MISMATCH")
+    return dict(version=version, seed=bundle["request"]["settings"][0]["value"])
+
+
+def install(app, flow, pid, panels, serial, sources, resume_parents):
     history = History(flow)
     with history.ws.store.engine.connect() as db:
         if not db.exec_driver_sql(
@@ -30,6 +44,16 @@ def install(app, flow, pid, panels, serial):
 
     candidates = {}
     saved = {}
+    prior = {}
+    for source, version in resume_parents:
+        if source not in sources or version in prior:
+            raise ProjectError("SOURCE_MISMATCH")
+        _verify_parent(flow, pid, source, version)
+        prior[version] = source
+
+    def choices(source):
+        return [_verify_parent(flow, pid, source, version)
+                for version, key in prior.items() if key == source]
 
     def register(slot, attempt, source):
         # 只有重新提交看到成功回执后才能保存。重试页不直接授予保存权限。
@@ -46,9 +70,12 @@ def install(app, flow, pid, panels, serial):
                     or body.attempt != attempt or panel.read()["effective"] != attempt):
                 raise ProjectError("SOURCE_MISMATCH")
             if body.parent is not None:
-                if body.parent not in saved or saved[body.parent][1] != source:
+                if prior.get(body.parent) == source:
+                    _verify_parent(flow, pid, source, body.parent)
+                elif body.parent in saved and saved[body.parent][1] == source:
+                    panels[saved[body.parent][0]].restore()
+                else:
                     raise ProjectError("SOURCE_MISMATCH")
-                panels[saved[body.parent][0]].restore()
             version = history.save(pid, panel.key, panel.rid, parent=body.parent,
                                    reason=body.reason, comment=body.comment, decision=body.decision)
             # 即使上次提交已写入，也要重新核对授权和整条父链再给出预览。
@@ -59,4 +86,4 @@ def install(app, flow, pid, panels, serial):
                 panels.append(view)
             return dict(slot=saved[version][0], version=version, project=pid, simulated=True)
 
-    return register
+    return register, choices

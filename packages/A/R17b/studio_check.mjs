@@ -20,6 +20,38 @@ try {
     });
     const $=s=>page.locator(s);
     const start=()=>page.goto(origin+'/studio#'+process.env.PREVIEW_TOKEN);
+    if(process.env.STUDIO_PARENT) {
+      await start();
+      await $('#image').waitFor();
+      await page.reload();
+      await $('#image').waitFor();
+      await $('#seed').fill('0');
+      await $('#confirm').check();
+      await $('#submit').click();
+      await $('#revision').waitFor();
+      assert.equal(await $('#parent option').count(),2);
+      assert.equal(await $('#parent').inputValue(),'');
+      await $('#parent').selectOption(process.env.STUDIO_PARENT);
+      assert.equal(await $('#parentId').textContent(),'父版号 '+process.env.STUDIO_PARENT);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await $('#decision').selectOption('reject');
+      await $('#reason').fill('不同的种子');
+      await $('#comment').fill('重启后的设计分支');
+      await $('#approve').check();
+      await $('#save').click();
+      await $('#reopen').waitFor();
+      await $('#source').selectOption('1');
+      await page.waitForFunction(()=>document.getElementById('host').textContent.endsWith('平行'));
+      assert.equal(await $('#parentId').textContent(),'');
+      await $('#confirm').check();
+      await $('#submit').click();
+      await $('#revision').waitFor();
+      assert.equal(await $('#parent option').count(),1);
+      assert.deepEqual(errors,[]);
+      await page.close();
+      console.log('PASS',host,width,'explicit parent after restart, reload and source switch');
+      continue;
+    }
     for(const i of [0,1]) {
       await start();
       await $('#image').waitFor();
