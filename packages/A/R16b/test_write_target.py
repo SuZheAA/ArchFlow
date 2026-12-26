@@ -102,3 +102,69 @@ def test_not_a_clean_rollback(tmp_path, statement):
     with pytest.raises(ProjectError, match="INVALID_DATABASE"):
         Projects(tmp_path).migrate()
     assert db.read_bytes() == original
+
+
+@pytest.mark.parametrize("ours", [False, True])
+def test_uncheckpointed_wal_preserved_on_refusal(tmp_path, ours):
+    # 仅为重现最后一笔已提交事务尚未回写的状态，所有连接均在夹具内。
+    folder = tmp_path / "source"
+    folder.mkdir()
+    path = folder / "archflow.db"
+    if ours:
+        Projects(folder).migrate()
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        if ours:
+            connection.execute("INSERT INTO projects VALUES ('prj_test','local','记录','active','t','t')")
+        else:
+            connection.execute("CREATE TABLE other (value TEXT)")
+            connection.execute("INSERT INTO other VALUES ('记录')")
+        connection.commit()
+        db, wal = (tmp_path / n for n in ("archflow.db", "archflow.db-wal"))
+        db.write_bytes(path.read_bytes())
+        wal.write_bytes(path.with_name(wal.name).read_bytes())
+    before = db.read_bytes(), wal.read_bytes()
+    assert before[1]
+    app = Projects(tmp_path)
+    if ours:
+        with app.engine.connect() as conn:
+            assert conn.exec_driver_sql("SELECT name FROM projects").scalar_one() == "记录"
+    else:
+        for _ in range(2):
+            with pytest.raises(ProjectError, match="INVALID_DATABASE"):
+                app.migrate()
+            assert db.read_bytes() == before[0]
+            assert wal.read_bytes() == before[1]
+        with closing(sqlite3.connect(db.as_uri()+"?mode=ro", uri=True)) as conn:
+            assert conn.execute("SELECT value FROM other").fetchone()[0] == "记录"
+
+
+def test_restore_vacuum_copy_only_after_explicit_wal_on_fresh_copy(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    store = Projects(source)
+    store.migrate()
+    row = store.for_owner("local").create("住宅")
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    db = snapshot / "archflow.db"
+    with closing(sqlite3.connect(source / "archflow.db")) as con:
+        con.execute("VACUUM INTO ?", (str(db),))
+    before = db.read_bytes()
+    with closing(sqlite3.connect(db.as_uri()+"?mode=ro", uri=True)) as con:
+        if con.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+            pytest.skip("此 SQLite 版本保留 WAL")
+    with pytest.raises(ProjectError, match="INVALID_DATABASE"):
+        Projects(snapshot).migrate()
+    from shutil import copytree
+    working = tmp_path / "working"
+    copytree(snapshot, working)
+    copytree(source / row["project_id"], working / row["project_id"])
+    with closing(sqlite3.connect((working / "archflow.db").as_uri()+"?mode=rw", uri=True)) as con:
+        assert con.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert con.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert con.execute("SELECT project_id FROM projects").fetchall() == [(row["project_id"],)]
+        assert con.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+    assert Projects(working).for_owner("local").open(row["project_id"]) == row
+    assert db.read_bytes() == before

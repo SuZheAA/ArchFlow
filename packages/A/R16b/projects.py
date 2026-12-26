@@ -93,10 +93,21 @@ class Projects:
         self._guard(db)
 
         def connect():
-            self._guard(db)
+            pending = self._guard(db)
             if read_only:
                 # mode=ro 保留 SQLite 对其他连接提交的可见性，禁止用 immutable 跳过 WAL。
                 return sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, check_same_thread=False)
+            if pending:
+                # 即使没执行写语句，最后一个读写连接关闭时也可能把日志合入误选的主库。
+                # 先用只读连接看见全部提交。真正建连后仍按原规则重新检查。
+                check = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
+                try:
+                    if check.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                        raise ProjectError("INVALID_DATABASE")
+                    _check_write_target(check, self.root)
+                finally:
+                    check.close()
+                self._guard(db)
             return sqlite3.connect(db, check_same_thread=False)
 
         self.engine = sa.create_engine("sqlite://", creator=connect, poolclass=NullPool)
@@ -119,6 +130,7 @@ class Projects:
     def _guard(self, db):
         directory(self.root)
         size = 0
+        pending = False
         for check in (db, db.with_name("archflow.db-wal"), db.with_name("archflow.db-shm"),
                       db.with_name("archflow.db-journal")):
             # SQLite 会在最后一个连接关闭时删除日志。一次取样，禁止跟随链接。
@@ -131,8 +143,11 @@ class Projects:
                 raise ProjectError("INVALID_DATABASE")
             if check == db and info.st_nlink:
                 size = info.st_size
+            if check.name == "archflow.db-wal" and info.st_nlink and info.st_size:
+                pending = True
         if not size and (self.read_only or any(self.root.glob("prj_*"))):
             raise ProjectError("DATABASE_RECOVERY_REQUIRED")
+        return pending
 
     def require_write(self):
         if self.read_only:
