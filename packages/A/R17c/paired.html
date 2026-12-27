@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>配对实验回读 · ArchFlow</title>
+<link rel="stylesheet" href="/paired.css">
+<script defer src="/paired.js"></script>
+<main>
+<header><strong>ArchFlow　 /　 配对实验</strong><span>本机只读</span></header>
+<h1>在同一位置核对条件与结果</h1>
+<p>回读已封存的调用。冷、热记录可能是同一画面。输入边缘和软件投影深度仅供对照，不能当作独立结构真值。</p>
+<fieldset id="select" disabled>
+<legend>选择已有调用</legend>
+<label>条件与调用<select id="slot"></select></label>
+<button id="retry" type="button">重新读取</button>
+</fieldset>
+<form id="search" autocomplete="off">
+<label>按完整版本号查找<input id="key" type="text" spellcheck="false" autocomplete="off"></label>
+<button id="find" disabled>查找</button>
+</form>
+<p id="status" role="status">正在核对归档…</p>
+<section id="panel" hidden>
+<div class="controls">
+<label><span id="kind"></span> <output id="value"></output>
+<input type="range" id="opacity" min="0" max="100" step="1" value="0" aria-label="条件叠加不透明度"></label>
+<button id="toggle" aria-pressed="false">放大两张图</button>
+</div>
+<div class="pair">
+<figure><figcaption>原输入</figcaption><div class="crop"><canvas id="source" width="512" height="512" aria-label="本次调用原输入"></canvas></div></figure>
+<figure><figcaption>对应输出</figcaption><div class="crop"><canvas id="result" width="512" height="512" aria-label="本次调用输出"></canvas></div></figure>
+</div>
+<p id="numbers"></p>
+<small>完整版本号</small><code id="version"></code>
+<small>原输出文件 SHA-256</small><code id="digest"></code>
+</section>
+<footer>叠加仅改变显示。页面不会运行模型、写入任务或生成评分。请勿转发本机地址、版本号和图像。</footer>
+</main>
+</html>

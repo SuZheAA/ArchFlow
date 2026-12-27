@@ -23,7 +23,10 @@ def seal(root):
 
 @pytest.fixture(scope="module")
 def exported(tmp_path_factory):
-    root = tmp_path_factory.mktemp("paired") / "restore"
+    return build(tmp_path_factory.mktemp("paired") / "restore")
+
+
+def build(root):
     src = root / "inputs"
     src.mkdir(parents=True)
     target = root / "outputs" / "paired"
