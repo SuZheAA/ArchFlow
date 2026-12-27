@@ -154,3 +154,78 @@ def test_previous_capability_is_view_only(tmp_path, monkeypatch, failed):
     for image in [None, "original", "output"]:
         with pytest.raises(ProjectError):
             card.read(1, image)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_previous_capability_id_after_restart(tmp_path, monkeypatch, failed):
+    card, view = panel(tmp_path, "SU-O", failed)
+    original = card.read(1, "original")
+    output = None if failed else card.read(1, "output")
+    monkeypatch.setattr(w, "CID", "cap_newimage01")
+    card.flow = w.Workflow(Projects(tmp_path).for_owner("local"))
+    state = card.read()
+    assert state["stale"] and not state["archived"] and not state["retryable"]
+    assert original == card.read(1, "original")
+    if output:
+        assert output == card.read(1, "output")
+    with pytest.raises(ProjectError):
+        card.retry(1)
+    with pytest.raises(ProjectError):
+        card.flow.submit(card.pid, card.key, "again")
+    card.flow.archive.revoke(card.pid, view["asset_id"])
+    for image in [None, "original", "output"]:
+        with pytest.raises(ProjectError):
+            card.read(1, image)
+
+
+@pytest.mark.parametrize("change", ["compiler", "archived", "missing", "invalid"])
+def test_no_unverified_fallback(tmp_path, monkeypatch, change):
+    from packages.A.R02b import compiler
+
+    card, _ = panel(tmp_path)
+    flow, pid = card.flow, card.pid
+    ws = flow.archive.ws
+    if change == "missing":
+        monkeypatch.setattr(w, "CID", "cap_newimage01")
+        with ws.store.engine.begin() as db:
+            db.exec_driver_sql("DELETE FROM templates WHERE project_id=?", (pid,))
+    elif change == "invalid":
+        def invalid(*args):
+            raise ProjectError("PARAMETER_INVALID")
+        monkeypatch.setattr(flow, "_bound", invalid)
+    else:
+        if change == "archived":
+            ws.update(pid, expected=ws.open(pid)["updated_at"], archive=True)
+        monkeypatch.setattr(compiler, "COMPILER", dict(compiler.COMPILER, version="2.0.0"))
+    for image in [None, "original", "output"]:
+        with pytest.raises(ProjectError):
+            card.read(1, image)
+
+    async def check():
+        app = application([card], 8717, "test-only")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN) as c:
+            c.headers.update({"X-Preview": "test-only", "Origin": ORIGIN})
+            for path in ["0", "0/1/original", "0/1/output"]:
+                denied = await c.get("/api/" + path)
+                assert denied.status_code == 409 and not denied.content
+            assert (await c.post("/api/0/1/retry")).status_code == 409
+    asyncio.run(check())
+
+
+def test_pinned_parent_and_child_with_new_capability_id(tmp_path, monkeypatch):
+    from packages.A.R02b import compiler
+    from packages.A.R17c.test_reopen import prepared, Version
+
+    h, pid, parent, child = prepared(tmp_path)
+    images = [Version(h.flow, pid, vid).read(1, "output") for vid in (parent, child)]
+    monkeypatch.setattr(w, "CID", "cap_newimage01")
+    monkeypatch.setattr(w, "simulate", lambda *_: pytest.fail("不得重跑历史"))
+    flow = w.Workflow(Projects(tmp_path).for_owner("local"))
+    for vid, expected in zip((parent, child), images, strict=True):
+        version = Version(flow, pid, vid)
+        state = version.read()
+        assert state["version"] == vid and state["stale"] and not state["retryable"]
+        assert version.read(1, "output") == expected
+    monkeypatch.setattr(compiler, "COMPILER", dict(compiler.COMPILER, version="2.0.0"))
+    with pytest.raises(ProjectError):
+        Version(flow, pid, child).read()
