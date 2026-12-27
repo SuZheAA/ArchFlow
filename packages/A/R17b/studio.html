@@ -38,6 +38,26 @@
 <a id="open" hidden>查看原图与校样</a>
 </form>
 </section>
+<details id="edgePanel">
+<summary>核对边缘条件 <small>按标准图计算 · 仅预览</small></summary>
+<p>选择阈值，检查轮廓是否与建筑对齐。红线表示检测到的边缘。预览只在本机计算，不会写入校样、任务或版本。</p>
+<form id="edges" autocomplete="off">
+<fieldset id="edgeInputs" disabled>
+<legend>Canny 边缘检测</legend>
+<label>低阈值 <input id="edgeLow" type="number" min="0" max="32766" step="1" required value="100"></label>
+<label>高阈值 <input id="edgeHigh" type="number" min="1" max="32767" step="1" required value="200"></label>
+<label>显示方式 <select id="edgeMode"><option value="overlay">红线叠显</option><option value="edges">黑底白线</option></select></label>
+<button type="submit">计算预览</button>
+</fieldset>
+<small>低阈值须小于高阈值。技术验证的固定值为 100 和 200。调整仅用于检查轮廓。</small>
+<output id="edgeStatus" role="status"></output>
+</form>
+<figure id="edgeResult" hidden>
+<figcaption><span id="edgeLabel"></span><button id="edgeZoom" type="button" aria-pressed="false">放大查看</button></figcaption>
+<div id="edgeFrame"><img id="edgeImage" alt="标准图上的边缘预览"></div>
+<details id="edgeProof"><summary>黑底白线图 SHA-256</summary><code id="edgeHash"></code></details>
+</figure>
+</details>
 <form id="revision" hidden autocomplete="off">
 <h2>保存模拟版本</h2>
 <p>请先在新标签页查看校样。版本只记录本机模拟结果和取舍，不会重新生成。父版用于追溯设计，不改变模型输入。</p>
