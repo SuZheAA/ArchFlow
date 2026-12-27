@@ -33,6 +33,11 @@ try {
     await $('#planPanel summary').click();
     await check();
     await $('#planResult').waitFor();
+    const field=page.getByRole('spinbutton',{name:'引导系数'});
+    const bg=async node=>node.evaluate(e=>getComputedStyle(e).backgroundColor);
+    assert.equal(await bg(field),await bg($('#steps')));
+    assert.equal(await $('#seed').getAttribute('aria-describedby'),'seedNotice');
+    assert((await $('#seedNotice').textContent()).includes('清空'));
     const first=await $('#planDigest').textContent();
     assert.equal(first.length,64);
     assert((await $('#planSettings').textContent()).includes('20（默认）'));
@@ -40,7 +45,7 @@ try {
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await $('#steps').fill('20');
     assert.equal(await $('#planDigest').textContent(),'');
-    await $('#guidance').fill('0');
+    await field.fill('0');
     await check();
     assert(!(await $('#planSettings').textContent()).includes('默认'));
     assert((await $('#planSettings').textContent()).includes('引导系数 0'));
@@ -51,6 +56,8 @@ try {
     assert(await $('#planResult').isHidden());
     await $('#seed').fill('15');
     assert(await $('#checkPlan').isDisabled());
+    assert((await $('#planStatus').textContent()).includes('先保存取舍'));
+    assert((await $('#planStatus').textContent()).includes('42'));
     await $('#seed').fill('42');
     assert(await $('#checkPlan').isEnabled());
     await $('#source').selectOption('2');
