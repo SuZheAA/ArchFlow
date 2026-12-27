@@ -22,18 +22,29 @@ def _png(image):
     return b64encode(buf.getvalue()).decode("ascii")
 
 
+def _depth_pins(item):
+    # 原协议按行、列存，浏览器按 x、y 画。只复核输入，不估算输出深度。
+    from packages.B.EXP.anon import check_pins
+    meta = item["source"]
+    if meta.get("depth_map") != "inverse near-white, invalid black" or "depth_pins" not in meta:
+        raise ValueError("depth convention")
+    check_pins(meta, item["images"])
+    return [dict(x=x, y=y, gray=value) for y, x, value, _ in meta["depth_pins"]]
+
+
 def _frame(item):
     with Image.open(BytesIO(item["output"]), formats=["PNG"]) as im:
         output = Image.frombytes("RGB", im.size, im.tobytes())
     images = item["images"]
     arm = item["arm"]
     # 叠图仅供查阅。深度背景用有效掩膜剔除，边缘以红线显示。
-    layer = None
+    layer = pins = None
     if arm == "C":
         edge = Image.new("RGBA", output.size, (235, 35, 47, 255))
         edge.putalpha(Image.fromarray(images["canny"]))
         layer = _png(edge)
     elif arm == "D":
+        pins = _depth_pins(item)
         depth = Image.fromarray(images["depth"]).convert("RGBA")
         depth.putalpha(Image.fromarray(images["mask"]))
         layer = _png(depth)
@@ -41,7 +52,7 @@ def _frame(item):
     frame = dict(version=item["version"], arm=arm, repeat=item["repeat"], sha256=item["output_sha256"],
                  seed=item["settings"]["seed"], steps=row["steps"], seconds=round(row["total_s"], 3),
                  allocated_mib=round(row["peak_allocated"] / 2**20, 1),
-                 source=_png(Image.fromarray(images["input"])), result=_png(output), layer=layer)
+                 source=_png(Image.fromarray(images["input"])), result=_png(output), layer=layer, pins=pins)
     end = datetime.fromisoformat(item["source"]["use_until"])
     remaining = int((end - datetime.now(timezone.utc)).total_seconds())
     if remaining < 1:
@@ -102,6 +113,14 @@ def main():
     args = cli.parse_args()
     if not 1024 <= args.port <= 65535:
         cli.error("请使用本机非特权端口")
+    # 地址公开前先核对整组和深度方向，服务启动后仍逐次复查。
+    try:
+        batch = (args.root, args.inventory, args.pin, args.batch)
+        rows = reopen(*batch)
+        _depth_pins(reopen(*batch, rows[4]["version"]))
+    except (ValueError, OSError, TypeError, KeyError, AttributeError, IndexError,
+            Image.DecompressionBombError, OverflowError):
+        cli.error("请检查归档、批次、深度校验点和授权期限")
     token = token_urlsafe(32)
     app = viewer(**vars(args), token=token)
     with socket.socket() as sock:

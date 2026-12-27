@@ -6,11 +6,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from packages.A.GPU.restore_check import manifest
 from packages.A.R17b.test_studio import AUTH, client
-from packages.A.R17c.paired_view import viewer
+from packages.A.R17c.paired import reopen
+from packages.A.R17c.paired_view import _frame, viewer
 from packages.A.R17c.test_paired import archive, build, exported, seal
 
 ROOT = "/api/paired/"
@@ -39,7 +41,12 @@ def test_bound_and_read_only(archive):
                 assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
                 item = response.json()
                 assert set(item) == {"version", "arm", "repeat", "sha256", "source", "result", "layer",
-                                     "seed", "steps", "seconds", "allocated_mib", "valid_seconds"}
+                                     "seed", "steps", "seconds", "allocated_mib", "valid_seconds", "pins"}
+                if row["arm"] == "D":
+                    near, far = item["pins"]
+                    assert near["gray"] == 255 and far == dict(x=180, y=150, gray=99)
+                else:
+                    assert item["pins"] is None
                 assert item["version"] == row["version"] and item["sha256"] == row["output_sha256"]
                 assert item["seed"] == 42 and 0 < item["valid_seconds"] <= 900
 
@@ -76,6 +83,45 @@ def test_bound_and_read_only(archive):
                 assert denied.status_code == 409 and not denied.content
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("case", ["reversed", "background", "missing", "convention", "value", "mm"])
+def test_pins_are_bound_to_input(archive, case):
+    root, _ = archive
+    args = seal(root)
+    key = reopen(*args)[4]["version"]
+    item = reopen(*args, key)
+    source = item["source"]
+    pins = source["depth_pins"]
+    if case == "reversed":
+        pins.reverse()
+    elif case == "background":
+        pins[0][:2] = [0, 0]
+    elif case == "missing":
+        source.pop("depth_pins")
+    elif case == "convention":
+        source["depth_map"] = "unknown"
+    elif case == "value":
+        pins[1][2] += 1
+    else:
+        pins[0][3] = 0
+    with pytest.raises(ValueError):
+        _frame(item)
+
+
+def test_invalid_batch_never_advertised(archive, monkeypatch, capsys):
+    from packages.A.R17c.paired_view import main
+
+    root, folder = archive
+    args = seal(root)
+    (folder / "counts.json").unlink()
+    monkeypatch.setattr("sys.argv", ["paired_view", *map(str, args)])
+    monkeypatch.setattr("packages.A.R17c.paired_view.token_urlsafe", lambda _: "test")
+    monkeypatch.setattr("uvicorn.Server.run", lambda *a, **kw: pytest.fail("不得启动服务"))
+    with pytest.raises(SystemExit) as exc:
+        main()
+    logs = capsys.readouterr()
+    assert exc.value.code == 2 and not logs.out and str(root) not in logs.err
 
 
 if __name__ == "__main__":

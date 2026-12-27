@@ -26,3 +26,7 @@ canvas{width:100%;height:auto;display:block}
 code{display:block;overflow-wrap:anywhere;margin-bottom:12px;user-select:all}
 footer{margin-top:28px;border-top:1px solid #c3d2cb;padding-top:12px;font-size:14px}
 @media(max-width:720px){.pair{grid-template-columns:minmax(0,1fr)}}
+
+#pinPanel button{background:white;color:#13554a;margin:0 5px 5px 0}
+#pinPanel button[aria-pressed=true]{background:#174f47;color:white}
+#coords{display:inline-block}

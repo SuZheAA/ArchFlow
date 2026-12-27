@@ -41,6 +41,9 @@ def build(root):
     meta = dict(sample="AF-H02", scope="technical-only", resolution=512,
                 use_until="2099-01-01T00:00:00+00:00", depth_source="same-camera CPU projection, axial mm",
                 near=10, far=20, canny=[100, 200], valid_pixels=int((mask > 0).sum()), files={})
+    y, x = map(int, np.argwhere(edge > 0)[0])
+    meta.update(depth_map="inverse near-white, invalid black",
+                depth_pins=[[y, x, 255, 10], [150, 180, 99, 1 / (99 / 255 * .05 + .05)]])
     for name, pixels in zip(qa.NAMES, (rgb, edge, depth, mask)):
         path = src / (name + ".png")
         Image.fromarray(pixels).save(path)

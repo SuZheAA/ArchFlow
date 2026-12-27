@@ -3,6 +3,7 @@ const token=location.hash.slice(1);
 const slot=el('slot'), panel=el('panel'), statusBox=el('status'), opacity=el('opacity');
 const labels={N:'无控制',C:'边缘控制',D:'深度控制'};
 const label=row=>labels[row.arm]+' · '+(row.repeat==='cold'?'冷启动':'热运行');
+let pins=null, selected=-1;
 let versions=[], generation=0, images=[], timer, expires=0;
 const hash=s=>typeof s==='string' && /^[a-f0-9]{64}$/.test(s);
 
@@ -24,6 +25,11 @@ function erase(message,failed=false) {
   for(const id of ['source','result']) el(id).width=512;
   for(const id of ['version','digest','numbers','kind','value']) el(id).textContent='';
   opacity.value='0';
+  pins=null;
+  selected=-1;
+  el('pinPanel').hidden=true;
+  for(const id of ['near','far','coords']) el(id).textContent='';
+  for(const id of ['near','far']) el(id).setAttribute('aria-pressed','false');
   statusBox.textContent=message;
   statusBox.dataset.failed=failed?'yes':'no';
 }
@@ -46,8 +52,61 @@ function paint() {
       ctx.globalAlpha=alpha;
       ctx.drawImage(images[2],0,0);
     }
+    if(pins && selected>=0) {
+      const {x,y}=pins[selected];
+      ctx.globalAlpha=1;
+      ctx.beginPath();
+      ctx.arc(x+.5,y+.5,11,0,Math.PI*2);
+      ctx.strokeStyle='#192229';
+      ctx.lineWidth=6;
+      ctx.stroke();
+      ctx.strokeStyle='#ffdd44';
+      ctx.lineWidth=3;
+      ctx.stroke();
+    }
   });
 }
+function checkPins(item, layer) {
+  if(item.arm!=='D') {
+    if(item.pins!==null) throw Error('unexpected pins');
+    return;
+  }
+  const pair=item.pins;
+  if(!Array.isArray(pair) || pair.length!==2 || !(pair[0].gray>pair[1].gray)) throw Error('depth');
+  const mask=document.createElement('canvas');
+  mask.width=mask.height=512;
+  const ctx=mask.getContext('2d');
+  ctx.drawImage(layer,0,0);
+  for(const {x,y,gray} of pair) {
+    if(![x,y].every(v=>Number.isInteger(v)&&v>=0&&v<512)) throw Error('coordinates');
+    const [r,g,b,a]=ctx.getImageData(x,y,1,1).data;
+    if(a!==255 || r!==gray || g!==gray || b!==gray) throw Error('pin');
+  }
+  mask.width=0;
+  pins=pair;
+  el('pinPanel').hidden=false;
+  el('near').textContent='近点 · 灰度 '+pair[0].gray;
+  el('far').textContent='远点 · 灰度 '+pair[1].gray;
+}
+function mark(index) {
+  if(timeout() || !pins) return;
+  selected=selected===index?-1:index;
+  ['near','far'].forEach((id,i)=>el(id).setAttribute('aria-pressed',String(selected===i)));
+  el('coords').textContent=selected<0?'':'列 '+pins[selected].x+'，行 '+pins[selected].y+'（从 0 开始）';
+  paint();
+  focusPoint();
+}
+function focusPoint() {
+  if(!pins || selected<0) return;
+  const point=pins[selected];
+  for(const box of crops) {
+    const canvas=box.querySelector('canvas');
+    box.scrollTo((point.x+.5)*canvas.clientWidth/512-box.clientWidth/2,
+                 (point.y+.5)*canvas.clientHeight/512-box.clientHeight/2);
+  }
+}
+el('near').onclick=()=>mark(0);
+el('far').onclick=()=>mark(1);
 async function api(path) {
   const response=await fetch('/api/paired/'+path,{headers:{'X-Preview':token},cache:'no-store'});
   if(!response.ok) throw Error('read');
@@ -84,6 +143,7 @@ async function show(reload=false) {
       if(turn!==generation) return;
       if(image.width!==512 || image.height!==512) throw Error('size');
     }
+    checkPins(item,decoded[2]);
     expires=start+item.valid_seconds*1000;
     if(slot.selectedIndex!==index || expires<=Date.now()) throw Error('stale');
     timer=setTimeout(()=>erase('显示已到期，请重新核对。',true),expires-Date.now());
@@ -123,6 +183,7 @@ el('toggle').onclick=()=>{
   const large=panel.classList.toggle('large');
   el('toggle').setAttribute('aria-pressed',String(large));
   el('toggle').textContent=large?'适应窗口':'放大两张图';
+  focusPoint();
 };
 const crops=Array.from(document.querySelectorAll('.crop'));
 for(const box of crops) box.onscroll=()=>{
