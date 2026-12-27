@@ -18,7 +18,14 @@ class InputRequest(DraftRequest):
     draft_sha256: str = Field(pattern="^[0-9a-f]{64}$")
 
 
-def install(app, flow, pid, sources, load, serial, paths, *, inputs=False):
+class CannyRequest(InputRequest):
+    input_receipt_sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    edge_sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    low: int = Field(ge=0, le=32766)
+    high: int = Field(ge=1, le=32767)
+
+
+def install(app, flow, pid, sources, load, serial, paths, *, inputs=False, canny=False):
     python, model = paths
 
     @app.post("/api/studio/sdxl-draft")
@@ -70,5 +77,30 @@ def install(app, flow, pid, sources, load, serial, paths, *, inputs=False):
             if (record["original_sha256"] != ref["original_sha256"]
                     or record["normalized_sha256"] != ref["normalized_sha256"]
                     or load(body.source) != (request, ref)):
+                raise ProjectError("VERSION_STALE")
+            return dict(source=body.source, configuration=body.configuration, record=record)
+
+    if not canny:
+        return
+
+    @app.post("/api/studio/sdxl-canny")
+    def canny_check(body: CannyRequest):
+        from packages.A.R04c.sdxl_canny import verify_canny
+
+        if body.source >= len(sources) or body.configuration != sources[body.source]:
+            raise ProjectError("SOURCE_MISMATCH")
+        options = body.model_dump(exclude_unset=True, include={"strength", "steps", "guidance_scale"})
+        with serial:
+            request, ref = load(body.source)
+            if request["settings"][0]["value"] != body.seed:
+                raise ProjectError("SOURCE_MISMATCH")
+            try:
+                record = verify_canny(
+                    flow, pid, body.configuration, options, draft_sha256=body.draft_sha256,
+                    input_receipt_sha256=body.input_receipt_sha256, edge_sha256=body.edge_sha256,
+                    low=body.low, high=body.high, pe_python=python, model_dir=model)
+            except InvalidBrief:
+                raise ProjectError("VERSION_STALE") from None
+            if load(body.source) != (request, ref):
                 raise ProjectError("VERSION_STALE")
             return dict(source=body.source, configuration=body.configuration, record=record)
