@@ -9,7 +9,8 @@ let candidate=null;
 let draft=null;
 function rememberDraft() {
   if(!candidate) return;
-  draft={candidate,source:source.value,snapshot,seed:seed.value,parent:parentSelect.value,
+  draft={candidate,source:source.value,snapshot,seed:seed.value,
+    parent:parentSelect.selectedIndex<0 ? null : parentSelect.value,
     decision:el('decision').value,reason:el('reason').value,comment:el('comment').value};
 }
 function sameSource() {
@@ -45,6 +46,8 @@ function offer(row) {
     for(const id of ['decision','reason','comment']) el(id).value=draft[id];
     if(Array.from(parentSelect.options).some(item=>item.value===draft.parent))
       parentSelect.value=draft.parent;
+    else
+      parentSelect.selectedIndex=-1;
     el('approve').checked=false;
     note.textContent+=' · 已恢复未保存的输入，请重新核对父版和取舍。';
   }
@@ -69,9 +72,11 @@ function validateText() {
 }
 function updateSave() {
   const valid=validateText();
-  el('parentId').textContent=parentSelect.value?'父版号 '+parentSelect.value:'';
+  const missing=parentSelect.selectedIndex<0;
+  el('parentId').textContent=missing?'原父版未能恢复。请重新选择父版，或明确选择无父版新建分支。':
+    parentSelect.value?'父版号 '+parentSelect.value:'';
   el('fields').disabled=busy || !candidate;
-  el('save').disabled=!valid || busy || !candidate || !el('approve').checked ||
+  el('save').disabled=missing || !valid || busy || !candidate || !el('approve').checked ||
     !el('decision').value || !el('reason').value.trim() || !el('comment').value.trim();
 }
 revision.oninput=event=>{
