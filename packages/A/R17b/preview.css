@@ -22,6 +22,9 @@ figure summary{cursor:pointer;font-weight:600}
 figure details code{display:block;padding-top:8px;font-size:13px}
 figure details p{margin:6px 0 0;font-size:14px}
 #rightTitle{font:inherit;letter-spacing:normal}
+#differences{display:grid;gap:6px;margin:0 0 14px;font-size:14px}
+#differences div{background:#e5efeb;color:#22483e;padding:8px 14px;border-radius:7px}
+#differences .changed{background:#f8ebd7;color:#703e0b}
 #snapshot{display:grid;grid-template-columns:1.6fr .8fr 1.4fr;gap:12px;padding:14px 16px;margin:0 0 16px;background:#e5efeb;border-radius:8px;overflow-wrap:anywhere}
 #snapshot span{display:block;font-size:13px;color:#43605b;margin-bottom:3px}
 #snapshot code{font-size:13px}
