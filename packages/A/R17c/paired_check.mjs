@@ -36,8 +36,19 @@ try {
       keys.add(await $('#version').textContent());
       assert.equal(await $('#opacity').inputValue(),'0');
       assert.equal(await $('#opacity').isDisabled(),i<2);
+      assert.equal(await $('#pinPanel').isHidden(),i<4);
       if(i<2) continue;
       const base=await pixels();
+      if(i>=4) {
+        await $('#near').click();
+        assert((await $('#coords').textContent()).includes('列'));
+        assert.notDeepEqual(await pixels(),base);
+        await $('#far').click();
+        assert.equal(await $('#near').getAttribute('aria-pressed'),'false');
+        assert.equal(await $('#far').getAttribute('aria-pressed'),'true');
+        await $('#far').click();
+        assert.deepEqual(await pixels(),base);
+      }
       await $('#opacity').focus();
       await page.keyboard.press('End');
       const changed=await pixels();
@@ -46,6 +57,18 @@ try {
       assert.deepEqual(await pixels(),base);
     }
     assert.equal(keys.size,6);
+    await page.route('**/api/paired/frame?*',async r=>{
+      const response=await r.fetch();
+      const data=await response.json();
+      data.pins[0].gray=-1;
+      return r.fulfill({response,json:data});
+    },{times:1});
+    await $('#retry').click();
+    await failed();
+    assert(await $('#pinPanel').isHidden());
+    assert.deepEqual(await pixels(),[0,0]);
+    await $('#retry').click();
+    await ready();
     await $('#toggle').click();
     assert.equal(await $('#toggle').getAttribute('aria-pressed'),'true');
     await page.locator('.crop').first().evaluate(e=>e.scrollTo(111,123));
@@ -81,7 +104,7 @@ try {
       await ready();
     }
     assert.deepEqual(errors,[]);
-    console.log('PASS',width,'six versions, overlays, zoom, failed reads, expiry, retry, no writes');
+    console.log('PASS',width,'six versions, depth pins, overlays, zoom, failed reads, expiry, retry, no writes');
     await page.close();
   }
 } catch(e) {
