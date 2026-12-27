@@ -27,7 +27,7 @@ class Submit(BaseModel):
 
 
 def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_parents=(),
-           also_configurations=(), length_paths=None, draft_preview=False):
+           also_configurations=(), length_paths=None, draft_preview=False, input_preview=False):
     """keys 只能由本机操作者指定。客户端不能增加素材、模板或适配器。"""
     primary, alternatives = tuple(keys), tuple(also_configurations)
     if not primary or not token:
@@ -67,11 +67,13 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_par
             raise ProjectError("SOURCE_MISMATCH")
         return req, config["reference"]
 
+    if input_preview and not draft_preview:
+        raise ProjectError("REF_MISSING")
     if draft_preview:
         if length_paths is None:
             raise ProjectError("REF_MISSING")
         from .studio_draft import install as install_draft
-        install_draft(app, flow, pid, sources, load, serial, length_paths)
+        install_draft(app, flow, pid, sources, load, serial, length_paths, inputs=input_preview)
 
     if length_paths is not None:
         from .studio_lengths import install as install_lengths
@@ -95,6 +97,8 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_par
             result["length_preview"] = True
         if draft_preview:
             result["draft_preview"] = True
+        if input_preview:
+            result["input_preview"] = True
         if choices:
             parents = choices(sources[index])
             if parents:
@@ -170,6 +174,8 @@ def main():
                      help="为所选记录开放同一模板的其他已存版本，须同视图同种子，可重复")
     cli.add_argument("--sdxl-lengths", nargs=2, type=Path, metavar=("PE_PYTHON", "MODEL_ROOT"),
                      help="启用本机 SDXL 长度预览，仅接受受信 PE 解释器和底模目录绝对路径")
+    cli.add_argument("--sdxl-inputs", action="store_true",
+                     help="启用独立 CPU 输入核对，须提供 --sdxl-draft，不加载权重")
     cli.add_argument("--sdxl-draft", action="store_true",
                      help="同时启用只读图生图草案，须提供 --sdxl-lengths")
     cli.add_argument("--allow-version-save", action="store_true",
@@ -182,6 +188,8 @@ def main():
     if args.resume_parent and (not args.allow_version_save or
                                any(name not in args.records for name, _ in args.resume_parent)):
         cli.error("恢复父版须启用版本保存并指定已选任务文件")
+    if args.sdxl_inputs and not args.sdxl_draft:
+        cli.error("核对输入须启用草案")
     if args.sdxl_draft and not args.sdxl_lengths:
         cli.error("核对草案须提供本机分词路径")
     if args.sdxl_lengths and any(not p.is_absolute() or p.anchor.startswith(("//", "\\\\"))
@@ -218,7 +226,8 @@ def main():
         also = [(selected[name], key) for name, key in args.also_configuration]
         app = studio(flow, pid, keys, args.port, token, allow_version_save=args.allow_version_save,
                      resume_parents=parents, also_configurations=also,
-                     length_paths=args.sdxl_lengths, draft_preview=args.sdxl_draft)
+                     length_paths=args.sdxl_lengths, draft_preview=args.sdxl_draft,
+                     input_preview=args.sdxl_inputs)
     except (ProjectError, SQLAlchemyError, sqlite3.DatabaseError, OSError, ValueError, TypeError, KeyError, AttributeError):
         cli.error("读取失败，请核对项目、记录、授权和所需的库版本")
     import uvicorn

@@ -52,7 +52,7 @@
 </details>
 <details id="planPanel" hidden>
 <summary>核对 SDXL 图生图草案</summary>
-<p>按已登记的视图、提示与种子复算。只核对参数和文字，不运行模型。这里的参数不会用于模拟校样。</p>
+<p>按已登记的视图、提示与种子复算。草案只核对参数和文字，核对图像须另行点击。全程不运行模型。这里的参数不会用于模拟校样。</p>
 <form id="planForm" autocomplete="off">
 <fieldset id="planInputs" disabled>
 <legend>首轮图生图 · 无条件图</legend>
@@ -74,6 +74,14 @@
 <small>草案摘要 · 含来源及版本</small><code id="planDigest"></code>
 <label>参数记录 · 可全选复制到本机，勿外发
 <textarea id="savedPlan" rows="4" readonly spellcheck="false"></textarea></label>
+<div id="cpuPanel" hidden>
+<button type="button" id="checkInputs">用本机 CPU 核对图像与时间步</button>
+<p id="cpuStatus" role="status"></p>
+<div id="cpuDetails" hidden>
+<small>张量摘要</small><code id="cpuTensor"></code>
+<small>输入核对回执</small><code id="cpuDigest"></code>
+</div>
+</div>
 <small>页面不自动保存。下次请选择同一视图和提示版本，使用登记种子后再粘贴。记录不含图片、提示正文或访问令牌。</small>
 </div>
 </form>
