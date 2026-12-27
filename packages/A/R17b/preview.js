@@ -32,6 +32,33 @@ const figures = ['original','output'].map(id => {
   };
 });
 const slot=$('slot'), attempt=$('attempt'), retry=$('retry'), status=$('status');
+const guidance=$('guidance');
+const fixes=new Map([
+  ['SOURCE_MISMATCH','核对宿主视图、相机与原图的对应关系。'],
+  ['DIGEST_MISMATCH','用备份核对文件摘要，保留原登记记录。'],
+  ['REF_MISSING','核对来源、模板版本和引用是否完整。'],
+  ['VERSION_STALE','核对当前模板与模型能力版本。'],
+  ['AUTH_DENIED','先核实素材使用授权。'],
+  ['OUT_OF_MEMORY','检查可用内存。'],
+  ['STORAGE_FAILED','检查剩余空间和写入权限。'],
+  ['TIMEOUT','确认上次计算已经停止。'],
+  ['INTERRUPTED','确认上次计算已经停止。'],
+  ['TRANSFORM_INVALID','检查图像尺寸、帧数和解码限制。'],
+  ['ASSET_CORRUPT','核对输入文件和图像解码状态。']
+]);
+function explainFailure(data,row) {
+  if (row.status!=='failed') return;
+  const hint=fixes.get(row.error)??'核对输入与任务记录。';
+  if (data.archived || data.stale || data.version)
+    guidance.textContent='当前记录只读。'+hint;
+  else if (row.number!==data.attempts.length)
+    guidance.textContent='这是历史尝试。点击刷新查看最新状态。';
+  else if (data.retryable)
+    guidance.textContent=hint+'排除故障后可按原配置手动重试。';
+  else
+    guidance.textContent='此任务不可重试。'+hint+'核验通过后，使用修正后的配置新建任务。相同配置会返回原任务。';
+  guidance.hidden=false;
+}
 let menuEpoch=0;
 async function labelVersions(id, version) {
   const epoch=menuEpoch;
@@ -60,6 +87,8 @@ function clear() {
   $('detail').textContent='';
   $('snapshot').hidden=true;
   for(const id of ['version','brief','model','settings','choice','recorded']) $(id).textContent='';
+  guidance.hidden=true;
+  guidance.textContent='';
   retry.hidden=true;
 }
 async function api(path, method='GET') {
@@ -119,6 +148,7 @@ async function load(mode) {
     status.textContent=[data.archived?'已归档 · 只读':data.stale?'配置已换版 · 只读':null,'尝试 #'+row.number,labels[row.status],row.error,
       data.effective?'有效结果 #'+data.effective:'暂无有效结果',
       '本次迟到回执 '+row.late+' 条'].filter(Boolean).join(' · ');
+    explainFailure(data,row);
     retry.hidden=!data.retryable;
   } catch {
     clear();
