@@ -138,3 +138,77 @@ def test_cli_rejects_unusable_database(tmp_path, monkeypatch, capsys, data):
     assert not captured.out and "无法访问项目库" in captured.err
     assert "Traceback" not in captured.err and str(tmp_path) not in captured.err
     assert db.read_bytes() == data
+
+
+@pytest.mark.parametrize("change", ["revoke", "corrupt", "concurrent"])
+def test_cli_multiple_versions_recheck_before_print(tmp_path, monkeypatch, capsys, change):
+    # 各版单独读取成功后发生变更，不得打印任何一版。
+    h, pid, first, child = prepared(tmp_path)
+    original = Version.restore
+    calls = []
+
+    def change_after_last(panel):
+        bundle = original(panel)
+        calls.append(panel.version)
+        if panel.version == child:
+            asset = bundle["chain"][0]["candidate"]["asset_id"]
+            if change == "revoke":
+                h.flow.archive.revoke(pid, asset)
+            elif change == "corrupt":
+                (h.ws.scope(pid, "files") / asset).write_bytes(b"changed")
+            else:
+                h.ws.update(pid, expected=h.ws.open(pid)["updated_at"], name="更新")
+        return bundle
+
+    monkeypatch.setattr(Version, "restore", change_after_last)
+    monkeypatch.setattr(sys, "argv", ["reopen", str(tmp_path), pid, first, child])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2 and calls == [first, child]
+    out = capsys.readouterr()
+    assert not out.out and first not in out.err and child not in out.err
+
+
+def test_explicit_direct_parent_only(tmp_path, monkeypatch, capsys):
+    import json
+
+    h, pid = start(tmp_path)
+    origin = run(h, pid)
+    first = save(h, pid, origin)
+    child = save(h, pid, run(h, pid, 17, origin[2]), first)
+    other = save(h, pid, run(h, pid, 18, origin[2]), first)
+    leaf = save(h, pid, run(h, pid, 0, origin[2]), child)
+    monkeypatch.setattr(w, "simulate", lambda *_: pytest.fail("只读恢复不能发起生成"))
+    argv = ["reopen", str(tmp_path), pid, leaf]
+    monkeypatch.setattr(sys, "argv", argv)
+    main()
+    assert [r["version"] for r in json.loads(capsys.readouterr().out)] == [leaf]
+    monkeypatch.setattr(sys, "argv", argv + ["--with-parent"])
+    main()
+    raw = capsys.readouterr().out
+    rows = json.loads(raw)
+    assert [r["version"] for r in rows] == [leaf, child]
+    assert [r["settings"][0]["value"] for r in rows] == [0, 17]
+    assert first not in raw and other not in raw
+    assert all(not {"reason", "parent", "comment", "chain", "rights"} & r.keys() for r in rows)
+    assert len(h.tree(pid)) == 4
+
+
+@pytest.mark.parametrize("case", ["root", "multiple", "different", "revoke", "abbreviated"])
+def test_parent_selection_fails_as_a_unit(tmp_path, monkeypatch, capsys, case):
+    h, pid = start(tmp_path)
+    origin = run(h, pid)
+    first = save(h, pid, origin)
+    child = save(h, pid, run(h, pid, 17, None if case == "different" else origin[2]), first)
+    args = [first] if case == "root" else [child]
+    if case == "multiple":
+        args.append(first)
+    if case == "revoke":
+        h.flow.archive.revoke(pid, h.trace(pid, first)[0]["candidate"]["asset_id"])
+    flag = "--with-p" if case == "abbreviated" else "--with-parent"
+    monkeypatch.setattr(sys, "argv", ["reopen", str(tmp_path), pid, *args, flag])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    out = capsys.readouterr()
+    assert exc.value.code == 2 and not out.out
+    assert "Traceback" not in out.err and child not in out.err and first not in out.err

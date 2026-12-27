@@ -95,13 +95,54 @@ class Version:
         raise ProjectError("STATE_INCONSISTENT")
 
 
+def _selection(flow, pid, versions, with_parent):
+    """核对整批后才返回可打印的摘要。不要跨版本保留图像字节。"""
+    panels, rows, assets = [], [], set()
+
+    def collect(version):
+        panel = Version(flow, pid, version)
+        bundle = panel.restore()
+        req = bundle["request"]
+        for node in bundle["chain"]:
+            ref = node["candidate"]
+            assets.update((ref["original_id"], ref["asset_id"]))
+        assets.add(req["input_asset_id"])
+        panels.append(panel)
+        rows.append(dict(version=version, brief=req["brief"], settings=req["settings"],
+                         **_decision(bundle), model=bundle["capability"]["model"], simulated=True,
+                         images={k: row["sha256"] for k, (row, _) in bundle["images"].items()}))
+        return bundle["chain"][-1]["parent"], bundle["view"]
+
+    with flow.archive.ws.store.engine.connect() as db:
+        stamp = db.exec_driver_sql("PRAGMA data_version").scalar_one()
+        for version in versions:
+            parent, view = collect(version)
+            if with_parent:
+                if parent is None:
+                    raise ProjectError("REF_MISSING")
+                _, parent_view = collect(parent)
+                if parent_view != view:
+                    raise ProjectError("SOURCE_MISMATCH")
+        # 每次 restore 只能覆盖该次读取。输出前重查先前各版的素材授权及并发提交。
+        if len(panels) > 1:
+            rights = [flow.archive.read(pid, aid)[0]["rights"] for aid in assets]
+            for permission in rights:
+                check_rights(permission)
+        if db.exec_driver_sql("PRAGMA data_version").scalar_one() != stamp:
+            raise ProjectError("VERSION_STALE")
+    return panels, rows
+
+
 def main():
-    cli = argparse.ArgumentParser(description="本地按版本号恢复，只读模拟结果")
+    cli = argparse.ArgumentParser(description="本地按版本号恢复，只读模拟结果", allow_abbrev=False)
     cli.add_argument("root", type=Path, help="含 archflow.db 的项目库绝对路径")
     cli.add_argument("project")
     cli.add_argument("versions", nargs="+", help="依次打开的完整版本摘要")
     cli.add_argument("--port", type=int, help="指定本机端口时打开对照服务")
+    cli.add_argument("--with-parent", action="store_true", help="只为一个版本同时打开同一来源视图的直接父版")
     args = cli.parse_args()
+    if args.with_parent and len(args.versions) != 1:
+        cli.error("接续父版时请只指定一个子版")
     if (not args.root.is_absolute() or not (args.root / "archflow.db").is_file()
             or args.port is not None and not 1024 <= args.port <= 65535):
         cli.error("请核对项目库和端口")
@@ -114,22 +155,18 @@ def main():
         if not has_versions:
             cli.error("无法访问项目库，缺少版本表。请核实库版本，从完整备份恢复后再试")
         flow = Workflow(projects.for_owner("local"))
-        panels = [Version(flow, args.project, v) for v in args.versions]
-        rows = []
-        for panel in panels:
-            bundle = panel.restore()
-            req = bundle["request"]
-            rows.append(dict(version=panel.version, brief=req["brief"], settings=req["settings"],
-                             **_decision(bundle),
-                             model=bundle["capability"]["model"], simulated=True,
-                             images={k: row["sha256"] for k, (row, _) in bundle["images"].items()}))
+        panels, rows = _selection(flow, args.project, args.versions, args.with_parent)
     except ProjectError as exc:
         if str(exc) == "DATABASE_RECOVERY_REQUIRED":
             cli.error("无法访问项目库，数据库缺失或为空。请从完整备份恢复")
         if str(exc) == "WAL_REQUIRED":
             cli.error("无法访问项目库，日志模式不符。请核对项目目录和完整备份")
+        if str(exc) == "VERSION_STALE":
+            cli.error("读取期间检测到版本变动，请在写入结束后重新核对整批版本")
+        if args.with_parent and str(exc) in ("REF_MISSING", "SOURCE_MISMATCH"):
+            cli.error("无法读取父子版本，请核对直接父版、来源视图和文件")
         cli.error(str(exc))
-    except (SQLAlchemyError, sqlite3.DatabaseError, OSError):
+    except (SQLAlchemyError, sqlite3.DatabaseError, OSError, ValueError, TypeError, KeyError, AttributeError):
         cli.error("无法访问项目库，请检查占用情况和数据库完整性")
     print(json.dumps(rows, ensure_ascii=False, indent=2))
     if args.port is not None:
