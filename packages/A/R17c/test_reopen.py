@@ -202,7 +202,9 @@ def test_parent_selection_fails_as_a_unit(tmp_path, monkeypatch, capsys, case):
     child = save(h, pid, run(h, pid, 17, None if case == "different" else origin[2]), first)
     args = [first] if case == "root" else [child]
     if case == "multiple":
-        args.append(first)
+        # 两版各自都有合法的同视图父版，避免因首版没有父版而误通过。
+        sibling = save(h, pid, run(h, pid, 18, origin[2]), first)
+        args.append(sibling)
     if case == "revoke":
         h.flow.archive.revoke(pid, h.trace(pid, first)[0]["candidate"]["asset_id"])
     flag = "--with-p" if case == "abbreviated" else "--with-parent"
@@ -212,3 +214,5 @@ def test_parent_selection_fails_as_a_unit(tmp_path, monkeypatch, capsys, case):
     out = capsys.readouterr()
     assert exc.value.code == 2 and not out.out
     assert "Traceback" not in out.err and child not in out.err and first not in out.err
+    if case == "multiple":
+        assert "请只指定一个子版" in out.err and sibling not in out.err
