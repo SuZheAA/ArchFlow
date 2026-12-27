@@ -249,3 +249,46 @@ async def test_recover_once_across_two_workbenches(desk, tmp_path, monkeypatch):
     attempt = saved["run"]["attempts"][-1]
     assert attempt["error"]["code"] == "INTERRUPTED"
     assert attempt["late_receipt_ids"] == []
+
+
+@pytest.mark.parametrize("adapter", ["LINE", "BLOCK"])
+async def test_prior_id_interruption_only(desk, tmp_path, monkeypatch, adapter):
+    client, root, body, project = desk
+    pid = project["project_id"]
+    ledger = simulation(Projects(tmp_path).for_owner("local"))
+    body = dict(body, capability_id=getattr(adapters, adapter))
+    prior = (await client.post(root + "/jobs", json=body)).json()["run"]
+    pending, _ = ledger.submit(pid, "prior", prior["request"])
+    rid = pending["run"]["run_id"]
+    path = root + "/jobs/" + rid
+    monkeypatch.setattr(adapters, adapter, "cap_replaced02")
+    monkeypatch.setattr(adapters, "simulate", lambda *_: pytest.fail("不得重跑"))
+    with monkeypatch.context() as patch:
+        original = adapters.profile
+
+        def incompatible(cid):
+            return dict(original(cid), model=dict(model_id="simulation-other", revision=None))
+
+        patch.setattr(adapters, "profile", incompatible)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create(tmp_path)),
+                                     base_url="http://127.0.0.1") as wrong:
+            response = await wrong.post(path + "/recover", json={"expected": 1})
+            assert response.status_code == 409 and response.json()["detail"] == "FIELD_UNSUPPORTED"
+            assert ledger.read(pid, rid) == pending
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create(tmp_path)),
+                                 base_url="http://127.0.0.1") as peer:
+        assert (await peer.post(path + "/recover", json={"expected": 2})).status_code == 409
+        assert ledger.read(pid, rid) == pending
+        response = await peer.post(path + "/recover", json={"expected": 1})
+        assert response.status_code == 200
+        item = ledger.read(pid, rid)
+        assert item == response.json() and item["run"]["status"] == "failed"
+        assert item["result"] is None and item["output"] is None
+        assert item["run"]["request"] == prior["request"]
+        error = item["run"]["attempts"][0]["error"]
+        assert error["code"] == "INTERRUPTED" and not error["retryable"]
+        for op in ("recover", "retry"):
+            assert (await peer.post(path + "/" + op, json={"expected": 1})).status_code in (409, 422)
+        assert ledger.read(pid, rid) == item
+        r = await peer.patch(root, json=dict(archive=True, expected=project["updated_at"]))
+        assert r.status_code == 200
