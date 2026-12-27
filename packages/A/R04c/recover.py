@@ -8,7 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from packages.A.R02b.compiler import digest
 from packages.A.R16b.projects import ProjectError, Projects
 from packages.A.R16e.jobs import Jobs, failure, uid
-from .workflow import Workflow, capability
+from .workflow import Workflow, _closing_capability, capability
 
 
 def confirm(flow, pid, key, rid, expected):
@@ -33,11 +33,17 @@ def confirm(flow, pid, key, rid, expected):
                     or run["effective_attempt_no"] is not None
                     or item["result"] is not None or item["output"] is not None):
                 raise ProjectError("STATE_INCONSISTENT")
+            self.closing = _closing_capability(flow, config)
             return item
 
+        def _writable(self, item):
+            Jobs(self.ws, simulated=[self.closing])._writable(item)
+            if self.closing["capability_id"] != capability()["capability_id"]:
+                error["retryable"] = False
+
     try:
-        item = Pending(flow.archive.ws, simulated=[capability()]).receive(
-            pid, rid, expected, uid("receipt"), error=failure("INTERRUPTED", "已确认本机模拟中断"))
+        error = failure("INTERRUPTED", "已确认本机模拟中断")
+        item = Pending(flow.archive.ws).receive(pid, rid, expected, uid("receipt"), error=error)
     except (TypeError, KeyError, IndexError, ValueError) as exc:
         raise ProjectError("STATE_INCONSISTENT") from exc
     return item["run"]["status"]

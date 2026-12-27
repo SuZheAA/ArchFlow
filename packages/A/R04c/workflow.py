@@ -99,6 +99,25 @@ class _BoundJobs(Jobs):
         return row, result
 
 
+def _closing_capability(flow, config):
+    """只给失败回执使用。旧编号须与原配置和原模板的能力摘要同时匹配。"""
+    current = capability()
+    q = config["request"]
+    cid = q["capability_id"]
+    if cid == current["capability_id"]:
+        return current
+    expected = dict(current, capability_id=cid)
+    if (config["mode"] != "simulated" or q["task"] != "image_to_image"
+            or digest(config["capability"]) != digest(expected)):
+        raise ProjectError("SOURCE_MISMATCH")
+    ref = q["brief"]
+    snap = flow.templates.load(config["project_id"], ref["design_brief_id"], ref["version"], cid)
+    if (snap["versions"]["capability"] != [cid, digest(expected)]
+            or snap["snapshot_sha256"] != config["template_sha256"] or snap["prompt"] != q["prompt"]):
+        raise ProjectError("VERSION_STALE")
+    return expected
+
+
 class Workflow:
     """独立模拟项目库。使用调用方明确选定的提示版本和已登记视图。"""
     def __init__(self, workspace):
@@ -127,13 +146,16 @@ class Workflow:
     def execute(self, pid, key, rid, number):
         self.archive.ws.store.require_write()
         # 先绑定已存请求和尝试，错误调用不得把别人的任务标成失败。
-        request = self.configs._stored(pid, key)["request"]
+        config = self.configs._stored(pid, key)
+        request = config["request"]
         jobs = _BoundJobs(self.configs, key, request)
         run = jobs.read(pid, rid)["run"]
         if type(number) is not int or run["status"] != "running" or len(run["attempts"]) != number:
             raise ProjectError("STATE_INCONSISTENT")
         stage = "load"
         try:
+            if request["capability_id"] != CID:
+                raise ProjectError("VERSION_STALE")
             self.configs.load(pid, key)
             _, data = self.archive.read(pid, request["input_asset_id"])
             stage = "inference"
@@ -157,8 +179,14 @@ class Workflow:
                 # 只允许请求新的尝试。retry 在写锁内按原配置重新核查文件与授权。
                 error["retryable"] = True
                 error["message"] = "标准图无法核验，请恢复与登记摘要一致的文件后再重试"
-            failed = Jobs(self.archive.ws, simulated=[capability()]).receive(
-                pid, rid, number, uid("receipt"), error=error)
+            class Failed(Jobs):
+                def _writable(ledger, item):
+                    if item["run"]["request_sha256"] != digest(request):
+                        raise ProjectError("SOURCE_MISMATCH")
+                    cap = _closing_capability(self, config)
+                    Jobs(ledger.ws, simulated=[cap])._writable(item)
+
+            failed = Failed(self.archive.ws).receive(pid, rid, number, uid("receipt"), error=error)
             if isinstance(exc, ProjectError) and str(exc) != "TRANSFORM_INVALID":
                 raise
             return failed
