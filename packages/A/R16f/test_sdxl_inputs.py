@@ -121,3 +121,14 @@ def test_drift(case, monkeypatch, when):
     monkeypatch.setattr(check, "_invoke", drift)
     with pytest.raises(InvalidBrief):
         check.inspect_inputs(**case)
+
+
+def test_corrupt_idat_length(case, monkeypatch):
+    raw = case["png"]
+    offset = raw.index(b"IDAT") - 4
+    case["png"] = raw[:offset] + b"\0"*4 + raw[offset+4:]
+    case["normalized_sha256"] = sha256(case["png"]).hexdigest()
+    monkeypatch.setattr(check, "_invoke", lambda *_: pytest.fail("unexpected invocation"))
+    with pytest.raises(InvalidBrief) as err:
+        check.inspect_inputs(**case)
+    assert set(err.value.problems) == {"/inputs"} and "私有文字" not in str(err.value)

@@ -153,7 +153,7 @@ def inspect_inputs(*, pe_python, model_dir, png, normalized_sha256, positive, se
                     effective_steps=effective, timesteps=times, seed=params["seed"],
                     classifier_free_guidance=params["guidance_scale"] > 1,
                     tensor_sha256=tensor, normalized_sha256=normalized_sha256)
-    except (ValueError, OSError, RuntimeError, TypeError, OverflowError,
+    except (ValueError, OSError, SyntaxError, RuntimeError, TypeError, OverflowError,
             Image.DecompressionBombError, subprocess.SubprocessError):
         raise InvalidBrief({"/inputs": "本机 SDXL 输入、配置、环境或预处理回执不一致"}) from None
 
