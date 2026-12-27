@@ -175,6 +175,29 @@ try {
         assert.notEqual((await $('#receipt').textContent()).slice(-64),id);
         assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
         console.log('PASS',host,width,projection,'version, reopen and child');
+        if(i===0){
+          await $('#comment').fill('父版需要重新选择');
+          await page.route(origin+'/api/studio/edges',r=>r.fulfill({status:409}),{times:1});
+          await $('#edges button').click();
+          await page.waitForFunction(()=>document.getElementById('edgeStatus').textContent.includes('未能核验'));
+          await page.route(origin+'/api/studio/source?*',r=>r.fulfill({status:409}),{times:1});
+          await $('#reload').click();
+          await page.waitForFunction(()=>document.getElementById('note').textContent.includes('无法核对'));
+          await $('#reload').click();
+          await $('#image').waitFor();
+          await $('#confirm').check();
+          await $('#submit').click();
+          await $('#revision').waitFor();
+          assert.equal(await $('#comment').inputValue(),'父版需要重新选择');
+          assert.equal(await $('#parent').evaluate(s=>s.selectedIndex),-1);
+          assert((await $('#parentId').textContent()).includes('原父版未能恢复'));
+          await $('#approve').check();
+          assert(await $('#save').isDisabled());
+          await $('#parent').selectOption({index:0});
+          assert(!(await $('#approve').isChecked()));
+          assert.equal(await $('#parentId').textContent(),'');
+          console.log('PASS',host,width,'lost parent requires explicit choice');
+        }
         await page.route(origin+'/api/studio/save',r=>r.fulfill({status:409}),{times:1});
         await $('#approve').check();
         await $('#save').click();
