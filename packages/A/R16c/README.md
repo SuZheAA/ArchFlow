@@ -27,3 +27,5 @@ python -B -m packages.A.R16c.audit ABSOLUTE_DATABASE_DIRECTORY PROJECT_ID
 `INVALID_RECORD` 代表登记无效，异常编号会显示为空。`AUTH_DENIED` 须先核实本机授权，不要直接改库。`UNSAFE_FILE` 提示链接或文件类型异常。`MISSING_FILE`、`DIGEST_MISMATCH` 分别表示缺件、长度或摘要不符。`READ_FAILED`、`FILE_CHANGED` 需核实文件访问和写入状态。不要直接覆盖异常库。在新目录恢复同一时点的完整备份，再运行对账和各业务的重开验证。SQLite 可能在副本目录维护共享内存或日志。检查不能代替停写、来源核验或独立备份。
 
 原件对账按数据库声明的文本编码逐条解码。某一条的编号或登记含非法字节，或者把二进制数据写入文本列时，报告 `INVALID_RECORD` 并继续核对同项目其余文件。编号本身损坏时不回显，失去登记对应关系的文件仅计入未登记数量。不会按替换字符猜测编号、读取该文件或改写原库。
+
+读取前拒绝空白授权凭证。文件读完并核对摘要后，以新读事务复核项目归属和该条资产，已撤权或到期返回 AUTH_DENIED，其他登记变化返回 VERSION_STALE。其他资产的变化不影响本次读取。耗时派生操作应在返回前调用 `confirm_read(pid, aid, row)`。这只能核对到最后一次检查时的状态，不能收回已经交付的字节。

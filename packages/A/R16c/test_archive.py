@@ -204,3 +204,63 @@ def test_corrupt_record_is_not_read_or_rewritten(vault, damage):
     with a.ws.store.engine.connect() as db:
         assert db.exec_driver_sql("SELECT record FROM assets").scalar_one() == broken
     assert (a.ws.scope(pid, "files") / aid).read_bytes() == raw
+
+
+@pytest.mark.parametrize("change", ["revoke", "expired", "replaced", "other"])
+def test_while_reading(vault, tmp_path, monkeypatch, change):
+    import json
+    from pathlib import Path
+
+    writer, pid = vault
+    original = picture()
+    asset, second = [writer.add(pid, original, "same.png", "自制", "local") for _ in range(2)]
+    aid = asset["asset_id"]
+    reader = Archive(Projects(tmp_path, read_only=True).for_owner("local"))
+    before = Path.read_bytes
+    count = []
+
+    def read(path):
+        raw = before(path)
+        if path.name == aid:
+            count.append(True)
+            if change in ("revoke", "other"):
+                writer.revoke(pid, aid if change == "revoke" else second["asset_id"])
+            else:
+                updated = json.loads(json.dumps(asset))
+                if change == "expired":
+                    updated["rights"]["expires_at"] = "2001-01-01T00:00:00Z"
+                else:
+                    updated["filename"] = "different.png"
+                with writer.ws.store.engine.begin() as db:
+                    db.exec_driver_sql("UPDATE assets SET record=? WHERE asset_id=?", (json.dumps(updated), aid))
+        return raw
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    if change == "other":
+        assert reader.read(pid, aid) == (asset, original)
+    else:
+        with pytest.raises(ProjectError, match="VERSION_STALE" if change == "replaced" else "AUTH_DENIED"):
+            reader.read(pid, aid)
+    assert count == [True]
+
+
+def test_blank_reference_never_opens_asset(vault, monkeypatch):
+    import json
+    from pathlib import Path
+
+    archive, pid = vault
+    asset = archive.add(pid, picture(), "shape.png", "自制", "local")
+    aid = asset["asset_id"]
+    asset["rights"]["authorization_ref"] = "  "
+    with archive.ws.store.engine.begin() as db:
+        db.exec_driver_sql("UPDATE assets SET record=? WHERE asset_id=?", (json.dumps(asset), aid))
+    before = Path.open
+
+    def guard(path, *args, **kwargs):
+        if path.name == aid:
+            pytest.fail("读取了缺少授权凭证的文件")
+        return before(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guard)
+    with pytest.raises(ProjectError, match="AUTH_DENIED"):
+        archive.read(pid, aid)
