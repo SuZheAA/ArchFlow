@@ -37,17 +37,40 @@ def _configs(root):
     return data
 
 
-def _image(raw):
+def _image(raw, *, mode="RGB"):
     # Pillow 在打开和延迟解码时都可能抛出底层解析器的异常。仅在解码边界统一失败。
     try:
         with Image.open(BytesIO(raw), formats=["PNG"]) as im:
-            if im.size != (1024, 1024) or im.mode != "RGB" or im.is_animated or "transparency" in im.info:
+            if im.size != (1024, 1024) or im.mode != mode or im.is_animated or "transparency" in im.info:
                 raise ValueError("normalized image")
-            return Image.frombytes("RGB", im.size, im.tobytes())
+            return Image.frombytes(mode, im.size, im.tobytes())
     except MemoryError:
         raise
     except Exception:
         raise ValueError("normalized image") from None
+
+
+def _prepare_control(packet, data, torch, processor):
+    from diffusers import StableDiffusionXLControlNetImg2ImgPipeline as Pipeline
+
+    config = data["config"]
+    if (config["_class_name"] != "ControlNetModel" or config["conditioning_channels"] != 3
+            or config["controlnet_conditioning_channel_order"] != "rgb"
+            or config["in_channels"] != 4 or config["cross_attention_dim"] != 2048
+            or config["global_pool_conditions"] is not False):
+        raise ValueError("control config")
+    image = _image(b64decode(data["control_png"], validate=True), mode="L")
+    context = SimpleNamespace(control_image_processor=processor(
+        vae_scale_factor=8, do_convert_rgb=True, do_normalize=False))
+    tensor = Pipeline.prepare_control_image(
+        context, image=image, width=1024, height=1024, batch_size=1, num_images_per_prompt=1,
+        device="cpu", dtype=torch.float16, do_classifier_free_guidance=data["cfg"], guess_mode=False)
+    shape = [2 if data["cfg"] else 1, 3, 1024, 1024]
+    if (torch.cuda.is_initialized() or tensor.device.type != "cpu" or tensor.dtype != torch.float16
+            or list(tensor.shape) != shape):
+        raise ValueError("control tensor")
+    return dict(binding=sha256(packet).hexdigest(), shape=shape,
+                tensor=sha256(tensor.contiguous().numpy().tobytes()).hexdigest())
 
 
 def _worker(packet):
@@ -61,6 +84,8 @@ def _worker(packet):
     from diffusers.image_processor import VaeImageProcessor
 
     data = json.loads(packet)
+    if "control_png" in data:
+        return _prepare_control(packet, data, torch, VaeImageProcessor)
     configs = data["configs"]
     if configs["model_index.json"]["scheduler"] != ["diffusers", "EulerDiscreteScheduler"]:
         raise ValueError("scheduler")
