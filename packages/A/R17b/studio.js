@@ -179,12 +179,12 @@ function clearPlan() {
   for(const id of ['planStatus','planSettings','planRequest','planDigest']) el(id).textContent='';
   el('planResult').hidden=true;
   if(!planPanel.hidden && seed.value!==originalSeed)
-    planStatus.textContent='草案只用登记种子，请恢复为 '+originalSeed+' 后核对。';
+    planStatus.textContent='改种子会清空未保存的理由和评语，请先保存取舍，再恢复登记种子 '+originalSeed+' 后核对。';
 }
 function planOptions() {
   const opts={strength:el('strength').valueAsNumber};
   if(el('steps').value!=='') opts.steps=el('steps').valueAsNumber;
-  if(el('guidance').value!=='') opts.guidance_scale=el('guidance').valueAsNumber;
+  if(el('draftGuidance').value!=='') opts.guidance_scale=el('draftGuidance').valueAsNumber;
   return opts;
 }
 function renderPlan(data, input, options) {
