@@ -97,6 +97,45 @@ def _counter(texts, rows):
     return count
 
 
+def _counters(prompt, prefixes, pe_python, model_dir):
+    from .compiler import InvalidBrief
+
+    texts = [prompt["positive"]]
+    if prompt["negative"] is not None:
+        texts.append(prompt["negative"])
+    texts.extend(prefix for _, prefix in prefixes)
+    texts = list(dict.fromkeys(texts))
+    try:
+        result = _measure(Path(pe_python), Path(model_dir), texts)
+        if not isinstance(result, dict) or set(result) != set(_FILES):
+            raise ValueError("incomplete")
+        counters = {(MODEL + "/" + sub, REVISION): _counter(texts, result[sub]) for sub in _FILES}
+        # 第二套会把半角感叹号识别为特殊词元。两套独立计数，不比较编号或长度。
+    except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
+        raise InvalidBrief({"/tokenizers": "本机分词环境、文件或返回结果未通过核对"}) from None
+    return counters
+
+
+def preview_lengths(snapshot, capability, *, pe_python, model_dir, **inputs):
+    """评估同一文本用于固定 SDXL 分词器时的长度。不得作为原能力的排队记录。"""
+    from .compiler import InvalidBrief, replay, _prefixes
+
+    snapshot = deepcopy(snapshot)
+    prompt = replay(snapshot, deepcopy(capability), **inputs)
+    prefixes = list(_prefixes(snapshot["segments"], prompt["language"]))
+    if not prefixes or prefixes[-1][1] != prompt["positive"]:
+        raise InvalidBrief({"/segments": "分段与提示不符"})
+    counters = _counters(prompt, prefixes, pe_python, model_dir)
+
+    def lengths(text):
+        return [len(counters[(MODEL + "/" + sub, REVISION)](
+            text, add_special_tokens=True, padding=False, truncation=False)) for sub in _FILES]
+
+    return dict(stage="length_preview", revision=REVISION, limit=77, tokenizers=list(_FILES),
+                prefixes=[dict(field=field, counts=lengths(text)) for field, text in prefixes],
+                negative=None if prompt["negative"] is None else lengths(prompt["negative"]))
+
+
 def checked_prompt(snapshot, capability, *, pe_python, model_dir, **inputs):
     """原样重放后计数。路径是受信启动参数，禁止从请求、模板或数据库读取。"""
     from .compiler import InvalidBrief, check_lengths, replay, _prefixes, _tokenizer_specs
@@ -108,19 +147,7 @@ def checked_prompt(snapshot, capability, *, pe_python, model_dir, **inputs):
         raise InvalidBrief({"/capability/model": "请核对固定的 SDXL 模型修订"})
     _tokenizer_specs(capability)
     segments = snapshot["segments"]
-    texts = [prompt["positive"]]
-    if prompt["negative"] is not None:
-        texts.append(prompt["negative"])
-    texts.extend(prefix for _, prefix in _prefixes(segments, prompt["language"]))
-    texts = list(dict.fromkeys(texts))
-    try:
-        result = _measure(Path(pe_python), Path(model_dir), texts)
-        if not isinstance(result, dict) or set(result) != set(_FILES):
-            raise ValueError("incomplete")
-        counters = {(MODEL + "/" + sub, REVISION): _counter(texts, result[sub]) for sub in _FILES}
-        # 第二套会把半角感叹号识别为特殊词元。两套独立计数，不比较编号或长度。
-    except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
-        raise InvalidBrief({"/tokenizers": "本机分词环境、文件或返回结果未通过核对"}) from None
+    counters = _counters(prompt, _prefixes(segments, prompt["language"]), pe_python, model_dir)
     checks = check_lengths(prompt, capability, counters, segments=segments)
     return dict(prompt, token_checks=checks)
 

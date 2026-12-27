@@ -24,3 +24,9 @@ prompt = checked_prompt(snapshot, capability, pe_python=python_path,
 - 只使用固定修订 462165984030d82259a11f4367a4eed129e94a7b 的八个分词文件。子进程核对 SHA-256 后仅在临时目录加载这些字节，未列文件不参与。沿用技术组 Transformers 4.55.4、Tokenizers 0.21.4、无 ftfy 的常规 CLIPTokenizer。启用离线加载并禁用模型框架。输入通过标准输入传递，词元在进程间回传，请勿记录原文、词元或原始进程输出。
 - 正负文本分开计数，包含起止符，不填充或截断。负提示缺省时保持 null。两组校验结果写入返回值的 token_checks，不改变原快照。两套分别核对，编号和计数可以不同。例如半角感叹号在第二套会映射为特殊词元，即使编号为 0 也计入未填充正文。任一套超限就拒绝。超出 77、环境不符、分词进程超时、文件不匹配时抛出 InvalidBrief。检查通过只代表当前文本长度可用。此接口不做翻译、排队、授权、模型加载或生成，不会把模拟请求转成真实请求。
 - 基础测试用 `python -B -m pytest -q -p no:cacheprovider packages/A/R02b`，使用自造词元覆盖拒绝和边界分支，并用合成脚本验证解释器隔离与临时目录清理。实际环境另用 test_compiler 中显式相机的中文向量与 LIVE 能力预检，应报告正向 168、首次超限在 camera。另测 75 和 76 个空格分隔的 house，含起止符应分别为 77 和 78。请勿将成批填充后的长度用作原始计数。停用时移除调用，保留历史快照及检查记录。
+
+### 仅预览跨模型长度
+
+`sdxl.preview_lengths(snapshot, capability, pe_python=python_path, model_dir=base_dir, **replay_inputs)` 用保存时的能力重放原模板，再按固定 SDXL 词表测同一段文字。原模板可以使用模拟能力。路径与环境要求同上。
+
+结果标记为 `length_preview`。按 tokenizer、tokenizer_2 顺序分别列出从开头至当前字段的累计计数，另列负提示或 null。不相加各段，不假定两套计数相同。超长时仍可查看受影响段落。结果不含正文、词元编号或文件路径，也不修改快照。它不能代替真实能力的编译、授权和排队前 checked_prompt 复核。
