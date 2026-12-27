@@ -61,11 +61,20 @@
 <label>引导系数<input id="draftGuidance" type="number" min="0" max="20" step="any" placeholder="默认 5"></label>
 <button id="checkPlan">核对草案</button>
 </fieldset>
+<fieldset id="restoreInputs" disabled>
+<legend>重新核对以前的参数</legend>
+<label>粘贴同一视图与提示版本的参数记录
+<textarea id="priorPlan" rows="2" spellcheck="false" autocomplete="off"></textarea></label>
+<button type="button" id="restorePlan">核对并恢复参数</button>
+</fieldset>
 <p id="planStatus" role="status"></p>
 <div id="planResult" hidden>
 <p id="planSettings"></p>
 <small>请求摘要</small><code id="planRequest"></code>
 <small>草案摘要 · 含来源及版本</small><code id="planDigest"></code>
+<label>参数记录 · 可全选复制到本机，勿外发
+<textarea id="savedPlan" rows="4" readonly spellcheck="false"></textarea></label>
+<small>页面不自动保存。下次请选择同一视图和提示版本，使用登记种子后再粘贴。记录不含图片、提示正文或访问令牌。</small>
 </div>
 </form>
 </details>
