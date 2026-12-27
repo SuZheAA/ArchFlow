@@ -29,6 +29,19 @@ def camera():
             "vertical_fov_deg": float(r["vertical_fov_deg"]), "parallel_height": None}
 
 
+def box_depth(eye, ray, size):
+    """射线首次进入体块 [0, size] 的参数，打不到或起点在体块内为 nan。
+
+    与某轴平行（该分量为 0）时不做除法：起点在该轴范围内或正好在边界上，该轴不作限制，否则必不相交。
+    """
+    parallel, inside = ray == 0, (eye >= 0) & (eye <= size)
+    step = np.where(parallel, 1.0, ray)
+    a, b = (0 - eye) / step, (size - eye) / step
+    enter = np.where(parallel, np.where(inside, -np.inf, np.inf), np.minimum(a, b)).max(axis=-1)
+    leave = np.where(parallel, np.where(inside, np.inf, -np.inf), np.maximum(a, b)).min(axis=-1)
+    return np.where((enter <= leave) & (enter > 0), enter, np.nan)
+
+
 @lru_cache
 def scene():
     """体块加地面，逐像素求交。返回（沿视线深度，直线距离），打不到物体处为 nan。"""
@@ -40,9 +53,7 @@ def scene():
     eye = np.array(cam["position"])
     ground = np.where(ray[..., 2] < 0, -eye[2] / np.minimum(ray[..., 2], -1e-12), np.nan)
     ground[ground > 60000] = np.nan
-    a, b = (0 - eye) / ray, (np.array(HOUSE) - eye) / ray
-    enter, leave = np.minimum(a, b).max(axis=2), np.maximum(a, b).min(axis=2)
-    z = np.fmin(ground, np.where((enter <= leave) & (enter > 0), enter, np.nan))
+    z = np.fmin(ground, box_depth(eye, ray, np.array(HOUSE)))
     return z, z * np.linalg.norm(ray, axis=2)
 
 
@@ -127,6 +138,34 @@ def expected_image(z, near, far):
             value = z[int(sy), int(sx)] if inside else np.nan
             out[y, x] = 0 if np.isnan(value) else 255 * (1 / value - 1 / far) / (1 / near - 1 / far)
     return out[::37, ::41]
+
+
+# ---- 夹具自身的求交 ----
+
+@pytest.mark.parametrize("axis", range(3))
+@pytest.mark.parametrize("start,hit", [(1, True), (0, True), (4, True), (-1, False), (5, False)],
+                         ids=["范围内", "下边界", "上边界", "下侧外部", "上侧外部"])
+@pytest.mark.parametrize("zero", [0.0, -0.0])
+def test_box_depth_with_one_parallel_axis(axis, start, hit, zero):
+    """体块边长 4。一轴平行，另两轴从 -2 出发，速度 1 和 2，应在参数 2 处进入。"""
+    eye, ray = np.insert([-2.0, -2.0], axis, start), np.insert([1.0, 2.0], axis, zero)
+    with np.errstate(all="raise"):
+        found = box_depth(eye, np.array([ray, -ray]), np.full(3, 4.0))  # 反向射线背离体块
+    np.testing.assert_array_equal(found, [2.0 if hit else np.nan, np.nan])
+
+
+def test_box_depth_mixes_parallel_and_oblique_rays():
+    eye, size = np.array([2.0, -2.0, 4.0]), np.full(3, 4.0)
+    rays = np.array([[0, 1, 0], [0, 1, -1], [1, 1, 0], [2, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, 0]], float)
+    with np.errstate(all="raise"):
+        np.testing.assert_array_equal(box_depth(eye, rays, size), [2, 2, 2, np.nan, np.nan, np.nan, np.nan])
+
+
+def test_scene_runs_with_strict_floating_point():
+    with np.errstate(all="raise"):
+        strict = scene.__wrapped__()
+    for got, cached in zip(strict, scene()):
+        np.testing.assert_array_equal(got, cached)
 
 
 # ---- 换算 ----
