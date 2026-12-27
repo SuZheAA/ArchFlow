@@ -73,6 +73,38 @@ class Version:
     def restore(self):
         return self._consistent(lambda bundle: bundle)
 
+    def compare(self, other):
+        """仅核对已开放的本机版本。受信调用者不能混用不同项目或工作区。"""
+        flow = self.history.flow
+        if (not isinstance(other, Version) or other.history.flow is not flow
+                or other.pid != self.pid or other.version == self.version):
+            raise ProjectError("SOURCE_MISMATCH")
+
+        def differences(left):
+            right = other.restore()
+            a, b = left["view"], right["view"]
+            if (a["host"]["kind"] != b["host"]["kind"] or a["projection"] != b["projection"]
+                    or left["images"]["original"][1] != right["images"]["original"][1]):
+                raise ProjectError("SOURCE_MISMATCH")
+            # 只给出逐项比较结果，不能从此处读出模板、相机或提示正文。
+            first, second = left["request"], right["request"]
+            same = dict(camera=digest(a["camera"]) == digest(b["camera"]),
+                        normalized=left["images"]["normalized"][1] == right["images"]["normalized"][1],
+                        template=left["template"]["snapshot_sha256"] == right["template"]["snapshot_sha256"],
+                        prompt=digest(first["prompt"]) == digest(second["prompt"]),
+                        model=left["capability"]["model"] == right["capability"]["model"],
+                        settings=digest(first["settings"]) == digest(second["settings"]))
+            assets = set()
+            for bundle in (left, right):
+                assets.add(bundle["request"]["input_asset_id"])
+                for node in bundle["chain"]:
+                    ref = node["candidate"]
+                    assets.update((ref["original_id"], ref["asset_id"]))
+            _recheck(flow, self.pid, assets)
+            return dict(versions=[self.version, other.version], same=same)
+
+        return self._consistent(differences)
+
     def read(self, number=None, image=None):
         def preview(bundle):
             ref = bundle["chain"][-1]["candidate"]
@@ -93,6 +125,12 @@ class Version:
 
     def retry(self, expected):
         raise ProjectError("STATE_INCONSISTENT")
+
+
+def _recheck(flow, pid, assets):
+    rights = [flow.archive.read(pid, aid)[0]["rights"] for aid in assets]
+    for permission in rights:
+        check_rights(permission)
 
 
 def _selection(flow, pid, versions, with_parent):
@@ -125,9 +163,7 @@ def _selection(flow, pid, versions, with_parent):
                     raise ProjectError("SOURCE_MISMATCH")
         # 每次 restore 只能覆盖该次读取。输出前重查先前各版的素材授权及并发提交。
         if len(panels) > 1:
-            rights = [flow.archive.read(pid, aid)[0]["rights"] for aid in assets]
-            for permission in rights:
-                check_rights(permission)
+            _recheck(flow, pid, assets)
         if db.exec_driver_sql("PRAGMA data_version").scalar_one() != stamp:
             raise ProjectError("VERSION_STALE")
     return panels, rows

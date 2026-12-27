@@ -42,6 +42,8 @@ try {
     assert.notDeepEqual(currentImage,firstImage);
     await $('#peer').selectOption('0');
     await $('#pairNote').waitFor();
+    assert.equal(await $('#differences .changed').textContent(),'有差异　请求参数及来源');
+    assert((await $('#differences').textContent()).includes('相机记录、标准图字节、模板快照、编译提示'));
     assert((await $('#pairNote').textContent()).includes(first));
     assert.equal(await $('#version').textContent(),current);
     assert.deepEqual(await digest('original'),firstImage);
@@ -64,6 +66,8 @@ try {
     await $('#peer').selectOption('');
     await $('#peer').waitFor();
     assert(await $('#pairNote').isHidden());
+    assert(await $('#differences').isHidden());
+    assert.equal(await $('#differences').textContent(),'');
     assert.deepEqual(await digest('original'),original);
     assert.equal(await $('#original button').getAttribute('aria-pressed'),'false');
     assert(await fits());
@@ -80,6 +84,20 @@ try {
     await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('字节不同'));
     assert.equal(await $('img[src]').count(),0);
     await page.unroute(input);
+    await $('#refresh').click();
+    await $('#peer').waitFor();
+    const summary=origin+'/api/compare/0/1/summary';
+    await page.route(summary,async route=>{
+      const response=await route.fetch();
+      const json=await response.json();
+      json.versions.reverse();
+      await route.fulfill({response,json});
+    });
+    await $('#peer').selectOption('0');
+    await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('未能验证'));
+    assert.equal(await $('img[src]').count(),0);
+    assert.equal(await $('#differences').textContent(),'');
+    await page.unroute(summary);
     await $('#refresh').click();
     await $('#peer').waitFor();
     const task=origin+'/api/1';

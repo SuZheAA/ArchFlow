@@ -164,6 +164,14 @@ def application(previews, port, token):
     def count():
         return len(previews)
 
+    @app.get("/api/compare/{left}/{right}/summary")
+    def summary(left: int, right: int):
+        with lock:
+            compare = getattr(pick(left), "compare", None)
+            if compare is None:
+                raise ProjectError("SOURCE_MISMATCH")
+            return compare(pick(right))
+
     @app.get("/api/{slot}")
     def state(slot: int, number: int | None = None):
         with lock:

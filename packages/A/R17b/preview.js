@@ -102,6 +102,28 @@ function comparable(data) {
 function sameView(a,b) {
   return a.host===b.host && a.projection===b.projection;
 }
+function describeInputs(report, left, right) {
+  const fields={camera:'相机记录',normalized:'标准图字节',template:'模板快照',
+    prompt:'编译提示',model:'模型标识和修订',settings:'请求参数及来源'};
+  if (!Array.isArray(report.versions) || report.versions.length!==2 ||
+      report.versions[0]!==left || report.versions[1]!==right ||
+      !report.same || Object.keys(report.same).length!==Object.keys(fields).length)
+    throw Error('pair');
+  const same=['原图字节'], changed=[];
+  for (const [key,label] of Object.entries(fields)) {
+    if(typeof report.same[key]!=='boolean') throw Error('pair');
+    (report.same[key]?same:changed).push(label);
+  }
+  const rows=[];
+  for (const [name,values] of [['有差异',changed],['一致',same]]) {
+    if (!values.length) continue;
+    const line=document.createElement('div');
+    line.textContent=name+'　'+values.join('、');
+    if (values===changed) line.className='changed';
+    rows.push(line);
+  }
+  return rows;
+}
 async function sameBytes(a,b) {
   if (a.size!==b.size) return false;
   const [first,second]=await Promise.all([a.arrayBuffer(),b.arrayBuffer()]);
@@ -141,6 +163,8 @@ function clear() {
   figures.forEach(f=>{f.reset();f.caption(false)});
   peer.replaceChildren(new Option('原始导图',''));
   $('compare').hidden=true;
+  $('differences').replaceChildren();
+  $('differences').hidden=true;
   for (const note of [$('pairNote'),$('currentNote')]) {
     note.replaceChildren();
     note.open=false;
@@ -192,7 +216,7 @@ async function load(mode) {
     const row=data.attempts[data.selected-1];
     const blobs=await Promise.all(figures.map(async f=>data[f.id]?
       (await api(id+'/'+row.number+'/'+f.id)).blob():null));
-    let other=null;
+    let other=null, comparison=null;
     if(selected) {
       other=await (await api(selected)).json();
       if(!comparable(data) || data.version!==expected || !comparable(other) ||
@@ -202,6 +226,8 @@ async function load(mode) {
       const input=await (await api(path+'original')).blob();
       if(!await sameBytes(blobs[0],input)) throw Error('different input');
       blobs[0]=await (await api(path+'output')).blob();
+      const report=await (await api('compare/'+selected+'/'+id+'/summary')).json();
+      comparison=describeInputs(report,against,expected);
       // 第二版读取时第一版可能已被撤权。成对显示前重新核验两个已选任务。
       const latest=await Promise.all([id,selected].map(async key=>await (await api(key)).json()));
       if(!latest.every((item,i)=>comparable(item) && item.version===[expected,against][i] &&
@@ -223,7 +249,9 @@ async function load(mode) {
       $('compare').hidden=false;
       describe($('pairNote'),other);
       describe($('currentNote'),data);
-      $('hint').textContent='点击各图的版本号查看详情。原图字节一致，未校验相机与提示是否相同。';
+      $('differences').replaceChildren(...comparison);
+      $('differences').hidden=false;
+      $('hint').textContent='点击版本号查看详情。仅核对已存记录，两侧同为空值也算一致。未验证实际机位或生成质量。';
     }
     $('output').querySelector('span').hidden=!!data.output;
     $('detail').textContent=[data.host==='rhino'?'Rhino':'SketchUp',
