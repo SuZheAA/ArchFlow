@@ -9,6 +9,7 @@ import re
 from PIL import Image
 
 from packages.A.GPU import analysis as qa, weights
+from . import paired_scheduler
 
 
 def _digest(value):
@@ -81,6 +82,7 @@ def reopen(root, inventory, pin, batch, version=None):
     qa.require(log.endswith(b"\n"), "partial log")
     rows = [json.loads(line) for line in log.splitlines()]
     qa.validate(rows)
+    paired_scheduler.verify(models, settings, rows, _digest)
     complete = dict(planned=6, not_started=0, damaged_tail=False, confirmed_started=6,
                     attempts=6, ok=6, oom=0, human_review=None)
     metrics = obj("metrics")
