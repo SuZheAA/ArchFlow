@@ -57,6 +57,62 @@ try {
       assert.deepEqual(await pixels(),base);
     }
     assert.equal(keys.size,6);
+    const versions=[...keys];
+    const compare=async value=>{
+      await $('#reference').selectOption(value);
+      await ready();
+    };
+    const original=await pixels();
+    assert.equal(await $('#reference option').count(),6);
+    assert.equal(await $('#reference option[value="5"]').count(),0);
+    await compare('4');
+    assert.equal(await $('#leftVersion').textContent(),versions[4]);
+    assert.equal(await $('#leftDigest').textContent(),await $('#digest').textContent());
+    assert((await $('#difference').textContent()).startsWith('0 / '));
+    assert.deepEqual(await pixels(),[original[1],original[1]]);
+    await compare('2');
+    const summary=await $('#difference').textContent();
+    assert(summary.startsWith('262143 / '));
+    assert.equal(await $('#leftVersion').textContent(),versions[2]);
+    assert.equal(await $('#version').textContent(),versions[5]);
+    assert.equal((await pixels())[1],original[1]);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await $('#near').click();
+    assert.equal(await $('#difference').textContent(),summary);
+    await $('#near').click();
+    for(const kind of ['version','sha256','seed','source','result','expiry','denied']) {
+      await page.route('**/api/paired/frame?version='+versions[2],async r=>{
+        if(kind==='denied') return r.fulfill({status:409,body:''});
+        const res=await r.fetch();
+        const data=await res.json();
+        if(kind==='expiry') data.valid_seconds=1;
+        else if(kind==='seed') data.seed++;
+        else data[kind]='AA==';
+        return r.fulfill({response:res,json:data});
+      },{times:1});
+      await $('#retry').click();
+      await failed();
+      assert.deepEqual(await pixels(),[0,0]);
+      for(const id of ['version','leftVersion','leftDigest','difference','leftNumbers']) {
+        assert.equal(await $('#'+id).textContent(),'');
+      }
+      await $('#retry').click();
+      await ready();
+      assert.equal(await $('#difference').textContent(),summary);
+    }
+    await $('#key').fill(initial);
+    await $('#find').click();
+    await ready();
+    assert.equal(await $('#reference').inputValue(),'input');
+    assert(await $('#leftInfo').isHidden());
+    await compare('4');
+    assert.equal(await $('#leftVersion').textContent(),versions[4]);
+    assert(await $('#opacity').isDisabled());
+    assert(await $('#pinPanel').isHidden());
+    await $('#slot').selectOption('5');
+    await ready();
+    assert.equal(await $('#reference').inputValue(),'input');
+    assert.deepEqual(await pixels(),original);
     await page.route('**/api/paired/frame?*',async r=>{
       const response=await r.fetch();
       const data=await response.json();
@@ -104,7 +160,7 @@ try {
       await ready();
     }
     assert.deepEqual(errors,[]);
-    console.log('PASS',width,'six versions, depth pins, overlays, zoom, failed reads, expiry, retry, no writes');
+    console.log('PASS',width,'six versions, paired outputs, left failures, depth pins, overlays, zoom, failed reads, expiry, retry, no writes');
     await page.close();
   }
 } catch(e) {

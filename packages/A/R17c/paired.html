@@ -11,7 +11,8 @@
 <p>回读已封存的调用。冷、热记录可能是同一画面。输入边缘和软件投影深度仅供对照，不能当作独立结构真值。</p>
 <fieldset id="select" disabled>
 <legend>选择已有调用</legend>
-<label>条件与调用<select id="slot"></select></label>
+<label>当前输出<select id="slot"></select></label>
+<label>与之对照<select id="reference"></select></label>
 <button id="retry" type="button">重新读取</button>
 </fieldset>
 <form id="search" autocomplete="off">
@@ -20,6 +21,7 @@
 </form>
 <p id="status" role="status">正在核对归档…</p>
 <section id="panel" hidden>
+<p id="difference"></p>
 <div class="controls">
 <label><span id="kind"></span> <output id="value"></output>
 <input type="range" id="opacity" min="0" max="100" step="1" value="0" aria-label="条件叠加不透明度"></label>
@@ -32,13 +34,24 @@
 <span id="coords" role="status"></span>
 </div>
 <div class="pair">
-<figure><figcaption>原输入</figcaption><div class="crop"><canvas id="source" width="512" height="512" aria-label="本次调用原输入"></canvas></div></figure>
-<figure><figcaption>对应输出</figcaption><div class="crop"><canvas id="result" width="512" height="512" aria-label="本次调用输出"></canvas></div></figure>
+<figure><figcaption id="leftCaption"></figcaption><div class="crop"><canvas id="source" width="512" height="512" aria-labelledby="leftCaption"></canvas></div></figure>
+<figure><figcaption id="rightCaption"></figcaption><div class="crop"><canvas id="result" width="512" height="512" aria-label="本次调用输出"></canvas></div></figure>
 </div>
+<div class="records">
+<div id="leftInfo" hidden>
+<h2>对照输出</h2>
+<p id="leftNumbers"></p>
+<small>完整版本号</small><code id="leftVersion"></code>
+<small>原输出文件 SHA-256</small><code id="leftDigest"></code>
+</div>
+<div>
+<h2>当前输出</h2>
 <p id="numbers"></p>
 <small>完整版本号</small><code id="version"></code>
 <small>原输出文件 SHA-256</small><code id="digest"></code>
+</div>
+</div>
 </section>
-<footer>叠加仅改变显示。页面不会运行模型、写入任务或生成评分。请勿转发本机地址、版本号和图像。</footer>
+<footer>两图叠加同一份当前调用的输入条件，仅改变显示。两份输出来自同一底模，不用于跨模型或质量评分。页面不会运行模型、写入任务或生成评分。请勿转发本机地址、版本号和图像。</footer>
 </main>
 </html>
