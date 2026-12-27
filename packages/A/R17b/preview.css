@@ -15,6 +15,13 @@ button:disabled{opacity:.5}
 label{min-width:0}
 :focus-visible{outline:3px solid #269580}
 p,small{color:#536669;overflow-wrap:anywhere}
+#compare{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;margin-bottom:12px}
+figure details{padding:10px 16px;overflow-wrap:anywhere;background:#e5efeb;color:#234b44}
+#pairNote{background:#f3ead9;color:#56411c}
+figure summary{cursor:pointer;font-weight:600}
+figure details code{display:block;padding-top:8px;font-size:13px}
+figure details p{margin:6px 0 0;font-size:14px}
+#rightTitle{font:inherit;letter-spacing:normal}
 #snapshot{display:grid;grid-template-columns:1.6fr .8fr 1.4fr;gap:12px;padding:14px 16px;margin:0 0 16px;background:#e5efeb;border-radius:8px;overflow-wrap:anywhere}
 #snapshot span{display:block;font-size:13px;color:#43605b;margin-bottom:3px}
 #snapshot code{font-size:13px}
