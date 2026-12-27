@@ -2,7 +2,7 @@ from io import BytesIO
 from hashlib import sha256
 import pytest
 from PIL import Image
-from fastapi.testclient import TestClient
+import httpx
 from fastapi import FastAPI
 import sqlalchemy as sa
 
@@ -88,44 +88,48 @@ def test_errors(vault):
     assert a.list(p) == [] and not list(a.ws.scope(p, "files").iterdir())
 
 
-def test_web(vault):
+@pytest.mark.anyio
+async def test_web(vault):
     a, p = vault
     app = FastAPI()
     routes.install(app, a.ws.store, "local")
     install(app, a)
-    client = TestClient(app)
-    url = "/api/projects/" + p + "/assets"
-    assert client.post(url, content=picture()).status_code == 403
-    h = {"x-local-use": "allowed", "x-filename": "self.png", "x-rights-ref": "own", "x-source": "test"}
-    a.limit = 2
-    assert client.post(url, content=picture(), headers=h).json()["detail"] == "IMAGE_TOO_LARGE"
-    a.limit = 2000
-    aid = client.post(url, content=picture(), headers=h).json()["asset_id"]
-    assert client.get(url + "/" + aid).content == picture()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://testserver", follow_redirects=True) as client:
+        url = "/api/projects/" + p + "/assets"
+        assert (await client.post(url, content=picture())).status_code == 403
+        h = {"x-local-use": "allowed", "x-filename": "self.png", "x-rights-ref": "own", "x-source": "test"}
+        a.limit = 2
+        assert (await client.post(url, content=picture(), headers=h)).json()["detail"] == "IMAGE_TOO_LARGE"
+        a.limit = 2000
+        aid = (await client.post(url, content=picture(), headers=h)).json()["asset_id"]
+        assert (await client.get(url + "/" + aid)).content == picture()
 
 
-def test_multiframe_and_limits(vault):
+@pytest.mark.anyio
+async def test_multiframe_and_limits(vault):
     a, p = vault
     app = FastAPI()
     routes.install(app, a.ws.store, "local")
     install(app, a)
-    client = TestClient(app)
-    h = {"x-local-use": "allowed", "x-filename": "test.jpg", "x-source": "draw", "x-rights-ref": "own"}
-    for fmt in ("MPO", "PNG"):
-        out = BytesIO()
-        Image.new("RGB", (24, 24), "red").save(out, fmt, save_all=True,
-                                                append_images=[Image.new("RGB", (24, 24), "blue")])
-        raw = out.getvalue()
-        with Image.open(BytesIO(raw)) as im:
-            assert im.format == fmt and im.n_frames == 2
-        result = client.post("/api/projects/" + p + "/assets", content=raw, headers=h)
-        assert 400 <= result.status_code < 500
-        assert result.json()["detail"] == "FORMAT_UNSUPPORTED"
-    a.pixels = 19 * 13 - 1
-    with pytest.raises(ProjectError, match="IMAGE_TOO_LARGE"):
-        a.add(p, picture(), "a.png", "自制", "ok")
-    assert not a.list(p)
-    assert not any(a.ws.scope(p, "files").iterdir())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://testserver", follow_redirects=True) as client:
+        h = {"x-local-use": "allowed", "x-filename": "test.jpg", "x-source": "draw", "x-rights-ref": "own"}
+        for fmt in ("MPO", "PNG"):
+            out = BytesIO()
+            Image.new("RGB", (24, 24), "red").save(out, fmt, save_all=True,
+                                                    append_images=[Image.new("RGB", (24, 24), "blue")])
+            raw = out.getvalue()
+            with Image.open(BytesIO(raw)) as im:
+                assert im.format == fmt and im.n_frames == 2
+            result = await client.post("/api/projects/" + p + "/assets", content=raw, headers=h)
+            assert 400 <= result.status_code < 500
+            assert result.json()["detail"] == "FORMAT_UNSUPPORTED"
+        a.pixels = 19 * 13 - 1
+        with pytest.raises(ProjectError, match="IMAGE_TOO_LARGE"):
+            a.add(p, picture(), "a.png", "自制", "ok")
+        assert not a.list(p)
+        assert not any(a.ws.scope(p, "files").iterdir())
 
 
 def test_link_rejected(vault):
