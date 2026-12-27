@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import json
 
-from fastapi.testclient import TestClient
+import httpx
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 import pytest
@@ -106,33 +106,35 @@ def test_parallel(store):
     assert w.open(row["project_id"])["name"] in result
 
 
-def test_http(tmp_path):
+@pytest.mark.anyio
+async def test_http(tmp_path):
     root = tmp_path / "data"
     url = "/api/projects"
 
     def client(user):
-        return TestClient(local_app(root, user), base_url="http://127.0.0.1")
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=local_app(root, user)),
+                                 base_url="http://127.0.0.1", follow_redirects=True)
 
-    with client("a") as c:
-        assert c.post(url, json={"owner": "b", "name": "x"}).status_code == 422
-        assert c.post(url, json={"name": " "}).status_code == 422
-        a, b = [c.post(url, json={"name": "住宅"}).json() for _ in range(2)]
-        assert len(c.get(url).json()) == 2
+    async with client("a") as c:
+        assert (await c.post(url, json={"owner": "b", "name": "x"})).status_code == 422
+        assert (await c.post(url, json={"name": " "})).status_code == 422
+        a, b = [(await c.post(url, json={"name": "住宅"})).json() for _ in range(2)]
+        assert len((await c.get(url)).json()) == 2
         path = url + "/" + a["project_id"]
         change = {"expected": a["updated_at"], "name": "庭院"}
-        saved = c.patch(path, json=change).json()
+        saved = (await c.patch(path, json=change)).json()
         assert saved["name"] == "庭院"
-        assert c.patch(path, json=change).status_code == 409
-    with client("b") as c:
-        assert c.get(path).status_code == 404
-        assert c.patch(path, json=change).status_code == 404
-        assert c.get(url).json() == []
-    with client("a") as c:
-        assert c.get(path).json() == saved
-        assert c.get(url + "/" + b["project_id"]).json() == b
-        archived = c.patch(path, json={"expected": saved["updated_at"], "archive": True}).json()
+        assert (await c.patch(path, json=change)).status_code == 409
+    async with client("b") as c:
+        assert (await c.get(path)).status_code == 404
+        assert (await c.patch(path, json=change)).status_code == 404
+        assert (await c.get(url)).json() == []
+    async with client("a") as c:
+        assert (await c.get(path)).json() == saved
+        assert (await c.get(url + "/" + b["project_id"])).json() == b
+        archived = (await c.patch(path, json={"expected": saved["updated_at"], "archive": True})).json()
         assert archived["status"] == "archived"
-        assert c.patch(path, json={"expected": archived["updated_at"], "name": "再次改名"}).status_code == 409
+        assert (await c.patch(path, json={"expected": archived["updated_at"], "name": "再次改名"})).status_code == 409
 
 
 def test_local_root(tmp_path):
