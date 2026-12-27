@@ -47,6 +47,9 @@ def inspect_control(*, pe_python, model_dir, kind, png, control_sha256, classifi
         if (type(cfg) is not bool or type(kind) is not str or kind not in _PINS or type(png) is not bytes
                 or type(control_sha256) is not str or sha256(png).hexdigest() != control_sha256):
             raise ValueError("input")
+        # IHDR 的位深和颜色类型先于解码检查，避免把扩展到 L 的低位灰度当成 8 位原件。
+        if png[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" or png[24:26] != b"\x08\x00":
+            raise ValueError("control format")
         plane = np.asarray(base._image(png, mode="L"))
         if kind == "canny" and not np.all((plane == 0) | (plane == 255)):
             raise ValueError("edge values")

@@ -107,3 +107,26 @@ def test_no_false_success(monkeypatch, args, fault):
     with pytest.raises(InvalidBrief) as exc:
         ci.inspect_control(**args)
     assert "private" not in str(exc.value) and set(exc.value.problems) == {"/control"}
+
+
+@pytest.mark.parametrize("kind", ["canny", "depth"])
+@pytest.mark.parametrize("bits", [1, 2, 4, 16])
+def test_storage_depth(monkeypatch, args, kind, bits):
+    # Pillow 会把 2 位及 4 位灰度解码成 L。按 PNG 本身判断，不能靠解码模式。
+    from struct import pack
+    from zlib import compress, crc32
+
+    def chunk(name, payload):
+        return pack(">I", len(payload)) + name + payload + pack(">I", crc32(name + payload))
+
+    header = pack(">IIBBBBB", 1024, 1024, bits, 0, 0, 0, 0)
+    line = bytes(1) + bytes([255]) * (1024 * bits // 8)
+    raw = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) +
+           chunk(b"IDAT", compress(line * 1024)) + chunk(b"IEND", b""))
+    with Image.open(BytesIO(raw)) as im:
+        im.load()
+        assert im.size == (1024, 1024)
+    args.update(kind=kind, png=raw, control_sha256=sha256(raw).hexdigest())
+    monkeypatch.setattr(ci.base, "_invoke", lambda *_: pytest.fail("unexpected PE"))
+    with pytest.raises(InvalidBrief):
+        ci.inspect_control(**args)
