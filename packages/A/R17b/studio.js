@@ -5,6 +5,16 @@ let snapshot=null, busy=false;
 const revision=el('revision'), parentSelect=el('parent'), reopen=el('reopen');
 const parents=new Map();
 let candidate=null;
+// 仅在本标签页暂存因边缘预览中断的取舍。保留输入，不保留图像或提交许可。
+let draft=null;
+function rememberDraft() {
+  if(!candidate) return;
+  draft={candidate,source:source.value,snapshot,seed:seed.value,parent:parentSelect.value,
+    decision:el('decision').value,reason:el('reason').value,comment:el('comment').value};
+}
+function sameSource() {
+  return draft && draft.source===source.value && draft.snapshot===snapshot;
+}
 function clearReceipt() {
   el('receipt').textContent='';
   reopen.hidden=true;
@@ -30,6 +40,15 @@ function offer(row) {
   open.target='_blank';
   open.rel='noopener';
   revision.hidden=false;
+  if(sameSource() && draft.seed===seed.value && !row.created &&
+     ['configuration','run','attempt','slot'].every(k=>candidate[k]===draft.candidate[k])) {
+    for(const id of ['decision','reason','comment']) el(id).value=draft[id];
+    if(Array.from(parentSelect.options).some(item=>item.value===draft.parent))
+      parentSelect.value=draft.parent;
+    el('approve').checked=false;
+    note.textContent+=' · 已恢复未保存的输入，请重新核对父版和取舍。';
+  }
+  draft=null;
 }
 function validateText() {
   const problems=[];
@@ -145,9 +164,10 @@ edgeForm.onsubmit=async event=>{
     edgeStatus.textContent=pixels==='0'?'未检测到边缘，可降低阈值再试。':
       '检测到 '+Number(pixels).toLocaleString('zh-CN')+' 个边缘像素。仅供查看。';
   } catch {
-    parents.clear();
+    rememberDraft();
     clear();
     edgeStatus.textContent='未能核验边缘图。请重新核对授权、源图与配置。';
+    if(draft) edgeStatus.textContent+=' 已在本页暂存取舍。点「重新核对」后确认同一任务可恢复。切换视图、改种子或离开本页会丢弃草稿。';
     note.textContent=edgeStatus.textContent;
   } finally {lock(false);}
 };
@@ -226,6 +246,10 @@ async function refresh() {
       parents.set(item.version,{source:snapshot,label});
     }
     note.textContent='已核对原图和登记摘要。';
+    if(sameSource()) {
+      seed.value=draft.seed;
+      note.textContent+=' 已保留原种子，请确认同一任务后核对暂存取舍。';
+    }
   } catch {
     parents.clear();
     clear();
@@ -258,10 +282,10 @@ el('edit').onsubmit=async event=>{
     note.textContent='提交结果未确认，请重新核对。再次提交相同配置不会自动重试。';
   } finally {lock(false);}
 };
-source.onchange=refresh;
+source.onchange=()=>{draft=null;refresh();};
 el('reload').onclick=refresh;
-seed.oninput=()=>{reset();lock(busy);};
+seed.oninput=()=>{draft=null;reset();lock(busy);};
 confirm.onchange=()=>lock(busy);
-window.addEventListener('pagehide',()=>{parents.clear();clear();});
+window.addEventListener('pagehide',()=>{draft=null;parents.clear();clear();});
 window.addEventListener('pageshow',e=>{if(e.persisted) refresh();});
 refresh();

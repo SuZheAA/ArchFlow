@@ -118,6 +118,43 @@ try {
         assert.equal(await $('#comment').inputValue(),'');
         await $('#decision').selectOption('revise');
         await $('#reason').fill('换种子');
+        {
+          await $('#comment').fill('这条评语尚未保存');
+          await $('#approve').check();
+          const route=origin+'/api/studio/edges';
+          await page.route(route,r=>r.fulfill({status:409}));
+          await $('#edgePanel > summary').click();
+          await $('#edges button').click();
+          await page.waitForFunction(()=>document.getElementById('edgeStatus').textContent.includes('未能核验'));
+          await page.unroute(route);
+          assert(await $('#image').isHidden());
+          assert(await $('#revision').isHidden());
+          assert(await $('#save').isDisabled());
+          assert.equal(await $('#reason').inputValue(),'');
+          await $('#reload').click();
+          await $('#image').waitFor();
+          assert.equal(await $('#seed').inputValue(),String(81+i));
+          if(i) {
+            await $('#seed').fill('93');
+            await $('#seed').fill(String(81+i));
+          }
+          assert(await $('#submit').isDisabled());
+          await $('#confirm').check();
+          await $('#submit').click();
+          await $('#revision').waitFor();
+          assert.equal(await $('#parent').inputValue(),i?'':id);
+          assert.equal(await $('#decision').inputValue(),i?'':'revise');
+          assert.equal(await $('#reason').inputValue(),i?'':'换种子');
+          assert.equal(await $('#comment').inputValue(),i?'':'这条评语尚未保存');
+          assert(!(await $('#approve').isChecked()));
+          assert(await $('#save').isDisabled());
+          if(i) {
+            await $('#parent').selectOption(id);
+            await $('#decision').selectOption('revise');
+            await $('#reason').fill('换种子');
+          }
+          console.log('PASS',host,width,i?'seed change discards draft':'same candidate restores text and parent, new consent required');
+        }
         for(const [field,value] of [['comment','退台\u200b修改'],['reason','换\u200d种子'],
                                       ['comment','组合表情 👩\u200d💻'],['comment','\ufeff选项']]){
           await $('#'+field).fill(value);
