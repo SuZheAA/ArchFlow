@@ -1,0 +1,118 @@
+"""从既有配对批次临时回读。根目录、固定清单与批次由本机启动者指定。"""
+import argparse
+from base64 import b64encode
+from datetime import datetime, timezone
+from io import BytesIO
+from pathlib import Path
+from secrets import token_urlsafe
+from threading import Lock
+
+from fastapi import Request, Response
+from fastapi.responses import FileResponse
+from PIL import Image
+
+from packages.A.R16b.projects import ProjectError
+from packages.A.R17b.preview import application
+from .paired import reopen
+
+
+def _png(image):
+    buf = BytesIO()
+    image.save(buf, "PNG")
+    return b64encode(buf.getvalue()).decode("ascii")
+
+
+def _frame(item):
+    with Image.open(BytesIO(item["output"]), formats=["PNG"]) as im:
+        output = Image.frombytes("RGB", im.size, im.tobytes())
+    images = item["images"]
+    arm = item["arm"]
+    # 叠图仅供查阅。深度背景用有效掩膜剔除，边缘以红线显示。
+    layer = None
+    if arm == "C":
+        edge = Image.new("RGBA", output.size, (235, 35, 47, 255))
+        edge.putalpha(Image.fromarray(images["canny"]))
+        layer = _png(edge)
+    elif arm == "D":
+        depth = Image.fromarray(images["depth"]).convert("RGBA")
+        depth.putalpha(Image.fromarray(images["mask"]))
+        layer = _png(depth)
+    row = item["request"]
+    frame = dict(version=item["version"], arm=arm, repeat=item["repeat"], sha256=item["output_sha256"],
+                 seed=item["settings"]["seed"], steps=row["steps"], seconds=round(row["total_s"], 3),
+                 allocated_mib=round(row["peak_allocated"] / 2**20, 1),
+                 source=_png(Image.fromarray(images["input"])), result=_png(output), layer=layer)
+    end = datetime.fromisoformat(item["source"]["use_until"])
+    remaining = int((end - datetime.now(timezone.utc)).total_seconds())
+    if remaining < 1:
+        raise ProjectError("AUTH_DENIED")
+    return dict(frame, valid_seconds=min(remaining, 900))
+
+
+def viewer(root, inventory, pin, batch, port, token):
+    app = application([], port, token)
+    lock = Lock()
+
+    def read(version=None):
+        with lock:
+            try:
+                data = reopen(root, inventory, pin, batch, version)
+                return data if version is None else _frame(data)
+            except (ValueError, OSError, TypeError, KeyError, AttributeError, IndexError,
+                    Image.DecompressionBombError, OverflowError) as exc:
+                raise ProjectError("STATE_INCONSISTENT") from exc
+
+    @app.get("/api/paired/list")
+    def versions(request: Request):
+        if request.query_params:
+            return Response(status_code=400)
+        return read()
+
+    @app.get("/api/paired/frame")
+    def frame(request: Request):
+        query = request.query_params.multi_items()
+        if len(query) != 1 or query[0][0] != "version":
+            return Response(status_code=400)
+        return read(query[0][1])
+
+    @app.get("/paired")
+    def page():
+        return FileResponse(Path(__file__).with_name("paired.html"))
+
+    @app.get("/paired.css")
+    def style():
+        return FileResponse(Path(__file__).with_name("paired.css"), media_type="text/css")
+
+    @app.get("/paired.js")
+    def script():
+        return FileResponse(Path(__file__).with_name("paired.js"), media_type="text/javascript")
+
+    return app
+
+
+def main():
+    import socket
+    import uvicorn
+    cli = argparse.ArgumentParser(allow_abbrev=False, description=__doc__)
+    cli.add_argument("root", type=Path)
+    cli.add_argument("inventory", type=Path)
+    cli.add_argument("pin")
+    cli.add_argument("batch")
+    cli.add_argument("--port", type=int, default=8725)
+    args = cli.parse_args()
+    if not 1024 <= args.port <= 65535:
+        cli.error("请使用本机非特权端口")
+    token = token_urlsafe(32)
+    app = viewer(**vars(args), token=token)
+    with socket.socket() as sock:
+        try:
+            sock.bind(("127.0.0.1", args.port))
+        except OSError:
+            cli.error("本机端口不可用，请选择其他端口")
+        server = uvicorn.Server(uvicorn.Config(app, proxy_headers=False, access_log=False))
+        print(f"http://127.0.0.1:{args.port}/paired#{token}", flush=True)
+        server.run(sockets=[sock])
+
+
+if __name__ == "__main__":
+    main()

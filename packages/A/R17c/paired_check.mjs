@@ -1,0 +1,90 @@
+import {createRequire} from 'node:module';
+import {resolve} from 'node:path';
+import assert from 'node:assert/strict';
+
+const {chromium}=createRequire(resolve(process.env.ARCHFLOW_CI || 'engineering/ci','package.json'))('@playwright/test');
+const origin='http://127.0.0.1:'+process.argv[2];
+const browser=await chromium.launch({channel:process.env.ARCHFLOW_BROWSER || 'msedge',args:['--disable-gpu']});
+try {
+  for (const width of [320,1280]) {
+    const page=await browser.newPage({viewport:{width,height:900}});
+    const errors=[];
+    page.setDefaultTimeout(12000);
+    page.on('pageerror',e=>errors.push(e.name));
+    await page.route('**/*',r=>{
+      if (r.request().url().startsWith(origin+'/') && r.request().method()==='GET') return r.continue();
+      errors.push('external or write');
+      return r.abort();
+    });
+    const $=s=>page.locator(s);
+    await page.goto(origin+'/paired#'+process.env.PREVIEW_TOKEN);
+    const ready=()=>page.waitForFunction(()=>!document.querySelector('#panel').hidden && !document.querySelector('#select').disabled);
+    const failed=()=>page.waitForFunction(()=>document.querySelector('#status').dataset.failed==='yes');
+    const pixels=()=>page.evaluate(()=>['source','result'].map(id=>{
+      const data=document.getElementById(id).getContext('2d').getImageData(0,0,512,512).data;
+      let sum=0;
+      for(const v of data) sum+=v;
+      return sum;
+    }));
+    await ready();
+    const initial=await $('#version').textContent();
+    const keys=new Set([initial]);
+    assert(await $('#opacity').isDisabled());
+    for(let i=1;i<6;i++) {
+      await $('#slot').selectOption(String(i));
+      await ready();
+      keys.add(await $('#version').textContent());
+      assert.equal(await $('#opacity').inputValue(),'0');
+      assert.equal(await $('#opacity').isDisabled(),i<2);
+      if(i<2) continue;
+      const base=await pixels();
+      await $('#opacity').focus();
+      await page.keyboard.press('End');
+      const changed=await pixels();
+      for(const j of [0,1])assert.notEqual(changed[j],base[j]);
+      await page.keyboard.press('Home');
+      assert.deepEqual(await pixels(),base);
+    }
+    assert.equal(keys.size,6);
+    await $('#toggle').click();
+    assert.equal(await $('#toggle').getAttribute('aria-pressed'),'true');
+    await page.locator('.crop').first().evaluate(e=>e.scrollTo(111,123));
+    await page.waitForFunction(()=>document.querySelectorAll('.crop')[1].scrollLeft===111);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await $('#key').fill(initial.slice(0,10));
+    await $('#find').click();
+    await failed();
+    assert.deepEqual(await pixels(),[0,0]);
+    await $('#retry').click();
+    await failed();
+    assert.deepEqual(await pixels(),[0,0]);
+    await $('#key').fill(initial);
+    await $('#find').click();
+    await ready();
+    assert.equal(await $('#version').textContent(),initial);
+    for(const kind of ['wrong','broken','expired','error']) {
+      await page.route('**/api/paired/frame?*',async r=>{
+        if(kind==='error')return r.fulfill({status:409,body:''});
+        const res=await r.fetch();
+        const data=await res.json();
+        if(kind==='wrong')data.version='0'.repeat(64);
+        if(kind==='broken')data.result='AA==';
+        if(kind==='expired')data.valid_seconds=1;
+        return r.fulfill({response:res,json:data});
+      },{times:1});
+      await $('#retry').click();
+      await failed();
+      assert(await $('#panel').isHidden());
+      assert.deepEqual(await pixels(),[0,0]);
+      assert.equal(await $('#version').textContent(),'');
+      await $('#retry').click();
+      await ready();
+    }
+    assert.deepEqual(errors,[]);
+    console.log('PASS',width,'six versions, overlays, zoom, failed reads, expiry, retry, no writes');
+    await page.close();
+  }
+} catch(e) {
+  console.error(e.name,e.stack.split('\n').filter(t=>t.includes('paired_check.mjs:')).map(t=>t.match(/paired_check.mjs:\d+/)?.[0]));
+  process.exitCode=1;
+} finally {await browser.close()}
