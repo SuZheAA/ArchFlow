@@ -118,8 +118,7 @@ def checked_prompt(snapshot, capability, *, pe_python, model_dir, **inputs):
         if not isinstance(result, dict) or set(result) != set(_FILES):
             raise ValueError("incomplete")
         counters = {(MODEL + "/" + sub, REVISION): _counter(texts, result[sub]) for sub in _FILES}
-        if result["tokenizer"] != result["tokenizer_2"]:
-            raise ValueError("different sequences for identical pinned vocabulary")
+        # 第二套会把半角感叹号识别为特殊词元。两套独立计数，不比较编号或长度。
     except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
         raise InvalidBrief({"/tokenizers": "本机分词环境、文件或返回结果未通过核对"}) from None
     checks = check_lengths(prompt, capability, counters, segments=segments)
