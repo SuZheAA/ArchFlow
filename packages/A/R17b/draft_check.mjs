@@ -15,7 +15,8 @@ try {
     await page.route('**/*', r=>{
       const url=r.request().url();
       if(url.startsWith('blob:') || (url.startsWith(origin+'/') && r.request().method()==='GET')) return r.continue();
-      if(url===origin+'/api/studio/sdxl-draft'&&r.request().method()==='POST')return r.continue();
+      if([origin+'/api/studio/sdxl-draft',origin+'/api/studio/sdxl-inputs'].includes(url) &&
+         r.request().method()==='POST') return r.continue();
       errors.push('external or write');
       return r.abort();
     });
@@ -43,6 +44,36 @@ try {
     assert((await $('#planSettings').textContent()).includes('20（默认）'));
     assert((await $('#planStatus').textContent()).includes('77 / 77'));
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    const inspect=async()=>{
+      const end=page.waitForResponse(r=>r.url()===origin+'/api/studio/sdxl-inputs');
+      await $('#checkInputs').click();
+      await end;
+      await page.waitForFunction(()=>!document.getElementById('reload').disabled);
+    };
+    await inspect();
+    assert((await $('#cpuStatus').textContent()).includes('12 / 20'));
+    assert.equal((await $('#cpuDigest').textContent()).length,64);
+    assert.equal(await $('#cpuTensor').textContent(),'3'.repeat(64));
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await $('#strength').fill('0.55');
+    assert(await $('#cpuPanel').isHidden());
+    assert.equal(await $('#cpuDigest').textContent(),'');
+    await $('#strength').fill('0.6');
+    await check();
+    await page.route('**/api/studio/sdxl-inputs',async r=>{
+      const response=await r.fetch();
+      const body=await response.json();
+      body.record.tensor_sha256='e'.repeat(64);
+      await r.fulfill({response,json:body});
+    },{times:1});
+    await inspect();
+    assert(await $('#image').isHidden());
+    assert.equal(await $('#cpuDigest').textContent(),'');
+    await $('#reload').click();
+    await $('#image').waitFor();
+    await $('#planPanel summary').click();
+    await check();
+    assert.equal(await $('#planDigest').textContent(),first);
     const saved=await $('#savedPlan').inputValue();
     assert(saved.startsWith('AFD1|') && saved.endsWith('|'+first));
     assert.equal(saved.split('|').length,8);
@@ -135,7 +166,7 @@ try {
     await $('#image').waitFor();
     assert(await $('#submit').isDisabled()&&!await $('#confirm').isChecked());
     assert.deepEqual(errors,[]);
-    console.log('PASS',host,width,'restore, wrong source, tampering, defaults, overrides, too few steps, overflow, seed, mixed response, recovery');
+    console.log('PASS',host,width,'restore, wrong source, tampering, defaults, overrides, too few steps, overflow, seed, CPU inputs, mixed response, recovery');
     await page.close();
   }
 }finally{await browser.close()}

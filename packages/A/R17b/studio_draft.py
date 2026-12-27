@@ -14,7 +14,11 @@ class DraftRequest(LengthRequest):
     guidance_scale: float = Field(default=5, ge=0, le=20, allow_inf_nan=False)
 
 
-def install(app, flow, pid, sources, load, serial, paths):
+class InputRequest(DraftRequest):
+    draft_sha256: str = Field(pattern="^[0-9a-f]{64}$")
+
+
+def install(app, flow, pid, sources, load, serial, paths, *, inputs=False):
     python, model = paths
 
     @app.post("/api/studio/sdxl-draft")
@@ -43,3 +47,28 @@ def install(app, flow, pid, sources, load, serial, paths):
             return dict(identity, stage=plan["stage"], draft_sha256=plan["draft_sha256"],
                         request_sha256=plan["request_sha256"], settings=q["settings"],
                         counts=[row["positive"] for row in q["prompt"]["token_checks"]])
+
+    if not inputs:
+        return
+
+    @app.post("/api/studio/sdxl-inputs")
+    def inputs_check(body: InputRequest):
+        from packages.A.R04c.sdxl_check import verify
+
+        if body.source >= len(sources) or body.configuration != sources[body.source]:
+            raise ProjectError("SOURCE_MISMATCH")
+        options = body.model_dump(exclude_unset=True, include={"strength", "steps", "guidance_scale"})
+        with serial:
+            request, ref = load(body.source)
+            if request["settings"][0]["value"] != body.seed:
+                raise ProjectError("SOURCE_MISMATCH")
+            try:
+                record = verify(flow, pid, body.configuration, options, body.draft_sha256,
+                                pe_python=python, model_dir=model)
+            except InvalidBrief:
+                raise ProjectError("VERSION_STALE") from None
+            if (record["original_sha256"] != ref["original_sha256"]
+                    or record["normalized_sha256"] != ref["normalized_sha256"]
+                    or load(body.source) != (request, ref)):
+                raise ProjectError("VERSION_STALE")
+            return dict(source=body.source, configuration=body.configuration, record=record)

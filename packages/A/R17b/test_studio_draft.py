@@ -102,12 +102,15 @@ def test_no_result(tmp_path, monkeypatch, fail):
 
 if __name__ == "__main__":
     from packages.A.R17b.check_browser import serve
+    from packages.A.R04c.test_sdxl_check import receipt
+    from packages.A.R16f import sdxl_inputs
     for host in ("RH", "SU"):
-        with TemporaryDirectory() as folder, patch.object(sdxl, "_measure", fake):
+        with (TemporaryDirectory() as folder, patch.object(sdxl, "_measure", fake),
+              patch.object(sdxl_inputs, "inspect_inputs", receipt)):
             flow, pid, keys, alt = setup_project(Path(folder), host)
             try:
                 serve([], "draft_check.mjs", factory=lambda port, token: studio(
-                    flow, pid, keys, port, token, length_paths=PATHS, draft_preview=True,
+                    flow, pid, keys, port, token, length_paths=PATHS, draft_preview=True, input_preview=True,
                     also_configurations=[(keys[0], alt)]))
                 assert not Jobs(flow.archive.ws).list(pid)
             finally:

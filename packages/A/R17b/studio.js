@@ -175,7 +175,58 @@ measure.onclick=async ()=>{
 };
 const planPanel=el('planPanel'), planForm=el('planForm'), planStatus=el('planStatus');
 let originalSeed=null;
+async function inspectInputs() {
+  if(busy || el('cpuPanel').hidden || el('planResult').hidden || planPanel.hidden ||
+     !snapshot || seed.value!==originalSeed) return;
+  clearInputs();
+  const opts=planOptions();
+  const input={source:Number(source.value),configuration:snapshot,seed:Number(originalSeed),
+               ...opts,draft_sha256:el('planDigest').textContent};
+  const request=el('planRequest').textContent;
+  const status=el('cpuStatus');
+  lock(true);
+  status.textContent='正在本机复核词表、图像张量与时间步，请稍候…';
+  try {
+    const {record:r,source:index,configuration}=await (await api('sdxl-inputs',input)).json();
+    // 本版回执为单层 ASCII 键，值仅含标记、整数、字符串和布尔值。
+    const {receipt_sha256,...fields}=r;
+    const canonical=JSON.stringify(fields,Object.keys(fields).sort());
+    const actual=await checksum(new Blob([canonical]));
+    if(input.configuration!==snapshot || input.source!==Number(source.value) ||
+       seed.value!==originalSeed || input.draft_sha256!==el('planDigest').textContent ||
+       JSON.stringify(opts)!==JSON.stringify(planOptions())) {
+      clearPlan();
+      return;
+    }
+    if(actual!==receipt_sha256 || index!==input.source || configuration!==snapshot ||
+       r.stage!=='sdxl_inputs_verified' ||
+       r.inference!==false || r.executable!==false || r.draft_sha256!==input.draft_sha256 ||
+       r.request_sha256!==request || r.original_sha256!==el('sha').textContent ||
+       r.seed!==input.seed || r.requested_steps!==(opts.steps??20) ||
+       r.effective_steps!==Math.floor(opts.strength*r.requested_steps) ||
+       r.classifier_free_guidance!==((opts.guidance_scale??5)>1) ||
+       ![r.normalized_sha256,r.tensor_sha256,r.receipt_sha256,r.preprocessing_sha256]
+         .every(s=>typeof s==='string' && /^[0-9a-f]{64}$/.test(s))) throw Error('receipt');
+    status.textContent='CPU 输入已核对。1024 × 1024 像素，Euler 有效步数 '+
+      r.effective_steps+' / '+r.requested_steps+'，无分类器引导'+
+      (r.classifier_free_guidance?'开启':'关闭')+'。未加载权重，未生成图像。';
+    el('cpuTensor').textContent=r.tensor_sha256;
+    el('cpuDigest').textContent=r.receipt_sha256;
+    el('cpuDetails').hidden=false;
+  } catch {
+    rememberDraft();
+    clear();
+    note.textContent='输入核对失败。请检查授权、登记版本和本机环境后重新核对。';
+    if(draft) note.textContent+=' 本页已暂存取舍，确认同一任务后可恢复。';
+  } finally {lock(false);}
+}
+el('checkInputs').onclick=inspectInputs;
+function clearInputs() {
+  el('cpuDetails').hidden=true;
+  for(const id of ['cpuStatus','cpuTensor','cpuDigest']) el(id).textContent='';
+}
 function clearPlan() {
+  clearInputs();
   el('savedPlan').value='';
   for(const id of ['planStatus','planSettings','planRequest','planDigest']) el(id).textContent='';
   el('planResult').hidden=true;
@@ -367,6 +418,7 @@ function lock(on) {
   el('edgeInputs').disabled=on || !snapshot;
   el('planInputs').disabled=on || !snapshot || planPanel.hidden || seed.value!==originalSeed;
   el('restoreInputs').disabled=el('planInputs').disabled;
+  el('checkInputs').disabled=el('planInputs').disabled;
   measure.disabled=on || !snapshot || lengthPanel.hidden;
   updateSave();
   source.disabled=on || source.options.length===0;
@@ -456,6 +508,7 @@ async function refresh() {
     lengthPanel.hidden=data.length_preview!==true;
     originalSeed=seed.value;
     planPanel.hidden=lengthPanel.hidden || data.draft_preview!==true;
+    el('cpuPanel').hidden=planPanel.hidden || data.input_preview!==true;
     for(const item of data.parents??[]) {
       const label='已核对历史版 · 种子 '+item.seed+' · '+item.version.slice(0,12);
       parents.set(item.version,{source:snapshot,label});
