@@ -43,6 +43,54 @@ try {
     assert((await $('#planSettings').textContent()).includes('20（默认）'));
     assert((await $('#planStatus').textContent()).includes('77 / 77'));
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    const saved=await $('#savedPlan').inputValue();
+    assert(saved.startsWith('AFD1|') && saved.endsWith('|'+first));
+    assert.equal(saved.split('|').length,8);
+    assert.equal(saved.split('|')[4],'-');
+    assert.equal(saved.split('|')[5],'-');
+    const recover=async text=>{
+      await $('#priorPlan').fill(text);
+      await $('#restorePlan').click();
+      await page.waitForFunction(()=>!document.getElementById('reload').disabled);
+    };
+    const explicit=async()=>{
+      await $('#strength').fill('0.72');
+      await $('#steps').fill('20');
+      await field.fill('0');
+      await check();
+      return $('#savedPlan').inputValue();
+    };
+    const edited=await explicit();
+    assert.notEqual(edited,saved);
+    assert.equal(edited.split('|')[5],'0');
+    for(const bad of [saved.slice(1),saved+'|more',saved.replace('|0.6|','|Infinity|'),
+        saved.replace('|0.6|','|0x1|'),saved.replace('|-|-|','|20.5|-|'),saved.replace('|-|-|','|-|21|'),
+        saved.replace('|42|','|43|'),saved.replace('|0.6|','|0.61|'),saved.replace('|-|-|','|20|-|'),
+        saved.slice(0,-1)+(saved.endsWith('a')?'b':'a')]) {
+      await recover(bad);
+      assert.equal(await $('#savedPlan').inputValue(),'');
+      assert(await $('#planResult').isHidden());
+      assert.equal(await $('#strength').inputValue(),'0.72');
+      assert.equal(await field.inputValue(),'0');
+      assert.equal(await $('#steps').inputValue(),'20');
+      assert((await $('#planStatus').textContent()).includes('未恢复'));
+    }
+    await recover(saved);
+    assert.equal(await $('#steps').inputValue(),'');
+    assert.equal(await field.inputValue(),'');
+    assert.equal(await $('#savedPlan').inputValue(),saved);
+    assert.equal(await $('#priorPlan').inputValue(),'');
+    assert((await $('#planStatus').textContent()).includes('已恢复'));
+    await page.reload();
+    await $('#image').waitFor();
+    await $('#planPanel summary').click();
+    assert.equal(await $('#savedPlan').inputValue(),'');
+    await recover(edited);
+    assert.equal(await $('#savedPlan').inputValue(),edited);
+    assert.equal(await $('#strength').inputValue(),'0.72');
+    assert.equal(await field.inputValue(),'0');
+    await recover(saved);
+    assert.equal(await $('#planDigest').textContent(),first);
     await $('#steps').fill('20');
     assert.equal(await $('#planDigest').textContent(),'');
     await field.fill('0');
@@ -64,6 +112,8 @@ try {
     await $('#image').waitFor();
     await $('#planPanel summary').click();
     assert.equal(await $('#steps').inputValue(),'');
+    await recover(saved);
+    assert((await $('#planStatus').textContent()).includes('未恢复'));
     await check();
     assert((await $('#planStatus').textContent()).includes('超过'));
     assert(await $('#planResult').isHidden());
@@ -85,7 +135,7 @@ try {
     await $('#image').waitFor();
     assert(await $('#submit').isDisabled()&&!await $('#confirm').isChecked());
     assert.deepEqual(errors,[]);
-    console.log('PASS',host,width,'defaults, overrides, too few steps, overflow, seed, mixed response, recovery');
+    console.log('PASS',host,width,'restore, wrong source, tampering, defaults, overrides, too few steps, overflow, seed, mixed response, recovery');
     await page.close();
   }
 }finally{await browser.close()}

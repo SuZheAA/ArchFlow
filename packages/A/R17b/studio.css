@@ -62,3 +62,9 @@ summary{cursor:pointer}
 #planStatus{font-weight:600;margin:14px 0 0}
 #planResult small{margin:12px 0 4px}
 #planResult code{display:block;font-size:13px;overflow-wrap:anywhere}
+
+#restoreInputs{border:0;border-top:1px solid #a4b9b6;min-width:0;padding:0;margin:20px 0 0}
+#restoreInputs legend{font-weight:600;padding:0 12px 0 0}
+#restoreInputs button{background:#126755;color:white}
+#restoreInputs:disabled button{background:#556665}
+#planForm textarea{display:block;width:100%;box-sizing:border-box;resize:vertical;padding:8px;margin-top:5px;font:13px/1.45 monospace;border:1px solid #a4b9b6;border-radius:6px;overflow-wrap:anywhere}

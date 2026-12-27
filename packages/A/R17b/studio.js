@@ -176,6 +176,7 @@ measure.onclick=async ()=>{
 const planPanel=el('planPanel'), planForm=el('planForm'), planStatus=el('planStatus');
 let originalSeed=null;
 function clearPlan() {
+  el('savedPlan').value='';
   for(const id of ['planStatus','planSettings','planRequest','planDigest']) el(id).textContent='';
   el('planResult').hidden=true;
   if(!planPanel.hidden && seed.value!==originalSeed)
@@ -218,15 +219,50 @@ function renderPlan(data, input, options) {
   el('planSettings').textContent=summary.join(' · ');
   el('planRequest').textContent=data.request_sha256;
   el('planDigest').textContent=data.draft_sha256;
+  el('savedPlan').value=planRecord(input,data);
   el('planResult').hidden=false;
   planStatus.textContent='两套长度 '+data.counts.join(' / ')+'。草案已核对，未提交或生成。';
 }
-planForm.oninput=clearPlan;
-planForm.onsubmit=async event=>{
-  event.preventDefault();
+function planRecord(input,data) {
+  return ['AFD1',input.configuration,input.seed,input.strength,input.steps??'-',input.guidance_scale??'-',
+          data.request_sha256,data.draft_sha256].join('|');
+}
+function decodeRecord(text) {
+  if(text.length>384) return;
+  const parts=text.split('|');
+  if(parts.length!==8 || parts[0]!=='AFD1' || parts[1]!==snapshot || parts[2]!==originalSeed ||
+     !parts.slice(6).every(x=>/^[a-f0-9]{64}$/.test(x))) return;
+  const opts={strength:Number(parts[3])};
+  if(!(opts.strength>0 && opts.strength<=1)) return;
+  if(parts[4]!=='-') {
+    opts.steps=Number(parts[4]);
+    if(!Number.isInteger(opts.steps) || opts.steps<1 || opts.steps>100) return;
+  }
+  if(parts[5]!=='-') {
+    opts.guidance_scale=Number(parts[5]);
+    if(!(opts.guidance_scale>=0 && opts.guidance_scale<=20)) return;
+  }
+  const canonical=planRecord({configuration:snapshot,seed:originalSeed,...opts},
+                             {request_sha256:parts[6],draft_sha256:parts[7]});
+  if(canonical===text) return opts;
+}
+// 只重算当前配置的数值参数。粘贴内容不作为 API 请求或执行凭证。
+planForm.oninput=event=>{
+  if(event.target!==el('priorPlan')) el('priorPlan').value='';
+  clearPlan();
+};
+planForm.onsubmit=event=>{event.preventDefault(); checkPlan(false);};
+el('restorePlan').onclick=()=>checkPlan(true);
+async function checkPlan(restoring) {
   if(busy || !snapshot || planPanel.hidden || seed.value!==originalSeed) return;
   clearPlan();
-  const options=planOptions();
+  const text=el('priorPlan').value.trim();
+  const before=JSON.stringify(planOptions());
+  const options=restoring ? decodeRecord(text) : planOptions();
+  if(!options) {
+    planStatus.textContent='未恢复。请核对完整参数记录、视图、提示版本和登记种子。';
+    return;
+  }
   if(!(options.strength>0)) {
     planStatus.textContent='重绘强度须大于 0。';
     return;
@@ -237,18 +273,30 @@ planForm.onsubmit=async event=>{
   try {
     const data=await (await api('sdxl-draft',input)).json();
     if(input.configuration!==snapshot || input.source!==Number(source.value) ||
-       seed.value!==originalSeed || JSON.stringify(options)!==JSON.stringify(planOptions())) {
+       seed.value!==originalSeed || before!==JSON.stringify(planOptions()) ||
+       (restoring && text!==el('priorPlan').value.trim())) {
       clearPlan();
       return;
     }
+    if(restoring && (data.stage!=='sdxl_draft' || planRecord(input,data)!==text)) {
+      planStatus.textContent='未恢复。重新核对的草案与记录不一致，请确认版本和参数。';
+      return;
+    }
     renderPlan(data,input,options);
+    el('priorPlan').value='';
+    if(restoring) {
+      el('strength').value=String(options.strength);
+      el('steps').value=options.steps??'';
+      el('draftGuidance').value=options.guidance_scale??'';
+      planStatus.textContent+=' 已恢复参数。';
+    }
   } catch {
     rememberDraft();
     clear();
     note.textContent='草案核对失败。请检查原件授权、配置与本机分词环境后重新核对。';
     if(draft) note.textContent+=' 本页已暂存取舍，确认同一任务后可恢复。';
   } finally {lock(false);}
-};
+}
 const edgeImage=el('edgeImage'), edgeForm=el('edges'), edgeStatus=el('edgeStatus');
 function clearEdges() {
   el('edgeResult').hidden=true;
@@ -318,6 +366,7 @@ function lock(on) {
   busy=on;
   el('edgeInputs').disabled=on || !snapshot;
   el('planInputs').disabled=on || !snapshot || planPanel.hidden || seed.value!==originalSeed;
+  el('restoreInputs').disabled=el('planInputs').disabled;
   measure.disabled=on || !snapshot || lengthPanel.hidden;
   updateSave();
   source.disabled=on || source.options.length===0;
@@ -451,7 +500,7 @@ el('edit').onsubmit=async event=>{
 };
 source.onchange=()=>{draft=null;refresh();};
 el('reload').onclick=refresh;
-seed.oninput=()=>{draft=null;reset();clearPlan();lock(busy);};
+seed.oninput=()=>{draft=null;reset();el('priorPlan').value='';clearPlan();lock(busy);};
 confirm.onchange=()=>lock(busy);
 window.addEventListener('pagehide',()=>{draft=null;parents.clear();clear();});
 window.addEventListener('pageshow',e=>{if(e.persisted) refresh();});
