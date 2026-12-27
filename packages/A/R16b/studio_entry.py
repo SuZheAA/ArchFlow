@@ -53,7 +53,7 @@ def _sources(root, records):
         store.engine.dispose()
 
 
-def combined(root, records, ui, token, *, allow_version_save=False):
+def combined(root, records, ui, token, *, allow_version_save=False, resume_parents=()):
     if not token:
         raise ProjectError("APPROVAL_MISSING")
     try:
@@ -61,8 +61,16 @@ def combined(root, records, ui, token, *, allow_version_save=False):
     except (SQLAlchemyError, sqlite3.DatabaseError, OSError, RuntimeError,
             ValueError, TypeError, LookupError, AttributeError, OverflowError) as exc:
         raise ProjectError("INVALID_STUDIO") from exc
+    # 按已核验的记录名绑定配置，不将父版参数当作可读取的新文件路径。
+    selected = {path.name: key for path, key in zip(records, keys)}
+    parents = []
+    for name, version in resume_parents:
+        if not allow_version_save or name not in selected:
+            raise ProjectError("APPROVAL_MISSING")
+        parents.append((selected[name], version))
     images = Workflow(Projects(database).for_owner("local"))
-    panel = studio(images, pid, keys, 8789, token, allow_version_save=allow_version_save)
+    panel = studio(images, pid, keys, 8789, token, allow_version_save=allow_version_save,
+                   resume_parents=parents)
     app = create(root)
     # 先匹配 /api/projects 与主工作台。其余路径走原校样服务，包括令牌与同源检查。
     app.mount("/projects", StaticFiles(directory=ui, html=True))
