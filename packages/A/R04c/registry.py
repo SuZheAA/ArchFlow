@@ -110,4 +110,20 @@ class SourceArchive(Archive):
         original, _ = super().read(pid, row_norm["origin"]["parent_asset_id"])
         if original["role"] != "original":
             raise ProjectError("SOURCE_MISMATCH")
+        chain = [original, row_norm]
+        if row["role"] == "output":
+            chain.append(row)
+        self._confirm_chain(pid, chain)
         return row, data
+
+    def _confirm_chain(self, pid, chain):
+        """读父图期间，先前已读的标准图或输出可能被撤权。用同一快照检查整条链。"""
+        read_scope(self.ws, pid, "files")
+        with self.ws.store.engine.connect() as db:
+            # SQLite 默认不会为 SELECT 自动发 BEGIN。只在最后读登记时持有快照。
+            db.exec_driver_sql("BEGIN")
+            current = [self._get(db, pid, item["asset_id"]) for item in chain]
+        for item in current:
+            check_rights(item["rights"])
+        if current != chain:
+            raise ProjectError("VERSION_STALE")
