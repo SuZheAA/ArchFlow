@@ -17,6 +17,10 @@
 <button id="refresh">刷新</button>
 </section>
 <p id="detail"></p>
+<div id="compare" hidden>
+  <label>对照内容 <select id="peer"></select></label>
+  <small>仅对照已打开的模拟版本。两版需宿主、投影和原图字节一致。</small>
+</div>
 <section id="snapshot" aria-label="已保存版本" hidden>
   <div><span>版本摘要</span><code id="version"></code></div>
   <div><span>提示版本</span><output id="brief"></output></div>
@@ -32,15 +36,17 @@
 </div>
 <section class="pair" aria-label="双图对照">
 <figure id="original">
-<figcaption>原始导图 <small></small><button disabled>放大原图</button></figcaption>
+<figcaption><span id="leftTitle">原始导图</span> <small></small><button disabled>放大原图</button></figcaption>
+<details id="pairNote" hidden></details>
 <div tabindex="0" aria-label="原图滚动区域"><img alt="原始导图" hidden></div>
 </figure>
 <figure id="output">
-<figcaption>模拟结果 <small></small><button disabled>放大结果</button></figcaption>
+<figcaption><strong id="rightTitle">模拟结果</strong> <small></small><button disabled>放大结果</button></figcaption>
+<details id="currentNote" hidden></details>
 <div tabindex="0" aria-label="结果滚动区域"><img alt="本次尝试的模拟结果" hidden><span>本次尝试暂无结果</span></div>
 </figure>
 </section>
-<p>可单独放大并滚动查看两张图。仅显示当前尝试的有效结果，重试会保留历史记录。</p>
+<p id="hint">可单独放大并滚动查看两张图。仅显示当前尝试的有效结果，重试会保留历史记录。</p>
 </main>
 </body>
 </html>

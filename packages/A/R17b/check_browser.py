@@ -27,30 +27,46 @@ def check(root):
         code="SOURCE_MISMATCH", message="fixture-detail", field=None, stage="inference", retryable=False))
     panels = [failed, Preview(flow, pid, key, rid), Preview(flow, pid, key, failed_id)]
     try:
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
-            token = secrets.token_urlsafe(32)
-            app = application(panels, port, token)
-            server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="error"))
-            worker = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-            worker.start()
-            try:
-                for _ in range(100):
-                    if server.started:
-                        break
-                    time.sleep(.1)
-                if not server.started:
-                    raise RuntimeError("本地服务启动失败")
-                subprocess.run(["node", str(Path(__file__).with_name("check.mjs")), str(port)],
-                               env=dict(os.environ, PREVIEW_TOKEN=token), check=True, timeout=90)
-            finally:
-                server.should_exit = True
-                worker.join(5)
+        serve(panels, "check.mjs")
     finally:
         flow.archive.ws.store.engine.dispose()
+
+
+def check_pair(root):
+    from packages.A.R17c.test_reopen import prepared, Version
+
+    history, pid, parent, child = prepared(root)
+    try:
+        serve([Version(history.flow, pid, v) for v in (parent, child)], "check_pair.mjs")
+    finally:
+        history.ws.store.engine.dispose()
+
+
+def serve(panels, script):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        token = secrets.token_urlsafe(32)
+        app = application(panels, port, token)
+        server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="error", proxy_headers=False))
+        worker = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        worker.start()
+        try:
+            for _ in range(100):
+                if server.started:
+                    break
+                time.sleep(.1)
+            if not server.started:
+                raise RuntimeError("本地服务启动失败")
+            subprocess.run(["node", str(Path(__file__).with_name(script)), str(port)],
+                           env=dict(os.environ, PREVIEW_TOKEN=token), check=True, timeout=90)
+        finally:
+            server.should_exit = True
+            worker.join(5)
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         check(Path(folder))
+    with tempfile.TemporaryDirectory() as folder:
+        check_pair(Path(folder))
