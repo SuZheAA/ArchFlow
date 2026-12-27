@@ -38,10 +38,16 @@ def _configs(root):
 
 
 def _image(raw):
-    with Image.open(BytesIO(raw), formats=["PNG"]) as im:
-        if im.size != (1024, 1024) or im.mode != "RGB" or im.is_animated or "transparency" in im.info:
-            raise ValueError("normalized image")
-        return Image.frombytes("RGB", im.size, im.tobytes())
+    # Pillow 在打开和延迟解码时都可能抛出底层解析器的异常。仅在解码边界统一失败。
+    try:
+        with Image.open(BytesIO(raw), formats=["PNG"]) as im:
+            if im.size != (1024, 1024) or im.mode != "RGB" or im.is_animated or "transparency" in im.info:
+                raise ValueError("normalized image")
+            return Image.frombytes("RGB", im.size, im.tobytes())
+    except MemoryError:
+        raise
+    except Exception:
+        raise ValueError("normalized image") from None
 
 
 def _worker(packet):
@@ -153,7 +159,7 @@ def inspect_inputs(*, pe_python, model_dir, png, normalized_sha256, positive, se
                     effective_steps=effective, timesteps=times, seed=params["seed"],
                     classifier_free_guidance=params["guidance_scale"] > 1,
                     tensor_sha256=tensor, normalized_sha256=normalized_sha256)
-    except (ValueError, OSError, SyntaxError, RuntimeError, TypeError, OverflowError,
+    except (ValueError, OSError, RuntimeError, TypeError, OverflowError,
             Image.DecompressionBombError, subprocess.SubprocessError):
         raise InvalidBrief({"/inputs": "本机 SDXL 输入、配置、环境或预处理回执不一致"}) from None
 

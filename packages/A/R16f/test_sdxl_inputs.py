@@ -132,3 +132,16 @@ def test_corrupt_idat_length(case, monkeypatch):
     with pytest.raises(InvalidBrief) as err:
         check.inspect_inputs(**case)
     assert set(err.value.problems) == {"/inputs"} and "私有文字" not in str(err.value)
+
+
+def test_empty_color_chunk(case, monkeypatch):
+    from zlib import crc32
+    raw = case["png"]
+    pos = raw.rindex(b"IEND") - 4
+    chunk = bytes(4) + b"iCCP" + crc32(b"iCCP").to_bytes(4, "big")
+    case["png"] = raw[:pos] + chunk + raw[pos:]
+    case["normalized_sha256"] = sha256(case["png"]).hexdigest()
+    monkeypatch.setattr(check, "_invoke", lambda *_: pytest.fail("unexpected invocation"))
+    with pytest.raises(InvalidBrief) as err:
+        check.inspect_inputs(**case)
+    assert set(err.value.problems) == {"/inputs"}
