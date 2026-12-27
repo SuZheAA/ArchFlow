@@ -228,6 +228,7 @@ function clearInputs() {
   for(const id of ['cpuStatus','cpuTensor','cpuDigest']) el(id).textContent='';
 }
 function clearPlan() {
+  priorControl='';
   clearInputs();
   el('savedPlan').value='';
   for(const id of ['planStatus','planSettings','planRequest','planDigest']) el(id).textContent='';
@@ -280,6 +281,21 @@ function planRecord(input,data) {
   return ['AFD1',input.configuration,input.seed,input.strength,input.steps??'-',input.guidance_scale??'-',
           data.request_sha256,data.draft_sha256].join('|');
 }
+let priorControl='';
+function controlRecord(input,receipt) {
+  return ['AFC1',input.low,input.high,input.input_receipt_sha256,input.edge_sha256,receipt,
+          el('savedPlan').value].join('|');
+}
+function decodeControl(text) {
+  if(text.length>640 || el('controlPanel').hidden) return;
+  const [type,lo,hi,cpu,edge,pair,...rest]=text.split('|');
+  const low=Number(lo),high=Number(hi);
+  if(type!=='AFC1' || ![low,high].every(Number.isInteger) ||
+     !(0<=low && low<high && high<=32767) || String(low)!==lo || String(high)!==hi ||
+     ![cpu,edge,pair].every(s=>typeof s==='string' && /^[a-f0-9]{64}$/.test(s))) return;
+  const plan=rest.join('|');
+  if(decodeRecord(plan)) return {low,high,plan};
+}
 function decodeRecord(text) {
   if(text.length>384) return;
   const parts=text.split('|');
@@ -311,7 +327,9 @@ async function checkPlan(restoring) {
   clearPlan();
   const text=el('priorPlan').value.trim();
   const before=JSON.stringify(planOptions());
-  const options=restoring ? decodeRecord(text) : planOptions();
+  const control=restoring && text.startsWith('AFC1|') ? decodeControl(text) : null;
+  const plan=control?control.plan:text;
+  const options=restoring ? decodeRecord(plan) : planOptions();
   if(!options) {
     planStatus.textContent='未恢复。请核对完整参数记录、视图、提示版本和登记种子。';
     return;
@@ -331,7 +349,7 @@ async function checkPlan(restoring) {
       clearPlan();
       return;
     }
-    if(restoring && (data.stage!=='sdxl_draft' || planRecord(input,data)!==text)) {
+    if(restoring && (data.stage!=='sdxl_draft' || planRecord(input,data)!==plan)) {
       planStatus.textContent='未恢复。重新核对的草案与记录不一致，请确认版本和参数。';
       return;
     }
@@ -342,6 +360,13 @@ async function checkPlan(restoring) {
       el('steps').value=options.steps??'';
       el('draftGuidance').value=options.guidance_scale??'';
       planStatus.textContent+=' 已恢复参数。';
+      if(control) {
+        clearEdges();
+        el('edgeLow').value=String(control.low);
+        el('edgeHigh').value=String(control.high);
+        priorControl=text;
+        planStatus.textContent+=' 已填入边缘阈值。请重新核对 CPU 输入、计算边缘，再核对边缘输入以比较两次回执。';
+      }
     }
   } catch {
     rememberDraft();
@@ -353,6 +378,7 @@ async function checkPlan(restoring) {
 const edgeImage=el('edgeImage'), edgeForm=el('edges'), edgeStatus=el('edgeStatus');
 let seenEdges=null;
 function clearControl() {
+  el('savedControl').value='';
   el('controlStatus').textContent=el('controlTensor').textContent=el('controlDigest').textContent='';
   el('controlDetails').hidden=true;
 }
@@ -384,6 +410,13 @@ el('checkControl').onclick=async()=>{
           s=>typeof s==='string' && /^[0-9a-f]{64}$/.test(s))) throw Error('control');
     el('controlStatus').textContent='边缘输入已核对。阈值 '+r.low+' / '+r.high+'，'+
       r.edge_pixels.toLocaleString('zh-CN')+' 个边缘像素。未执行条件生成。';
+    const saved=controlRecord(input,r.receipt_sha256);
+    if(priorControl && priorControl!==saved) {
+      el('controlStatus').textContent='与旧记录不一致，未恢复。请核对阈值、来源与环境。要另存新记录，请先重新核对草案。';
+      return;
+    }
+    if(priorControl) el('controlStatus').textContent+=' 与旧记录逐项一致。';
+    el('savedControl').value=saved;
     el('controlTensor').textContent=r.tensor_sha256;
     el('controlDigest').textContent=r.receipt_sha256;
     el('controlDetails').hidden=false;
