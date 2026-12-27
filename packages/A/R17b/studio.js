@@ -9,7 +9,8 @@ let candidate=null;
 let draft=null;
 function rememberDraft() {
   if(!candidate) return;
-  draft={candidate,source:source.value,snapshot,seed:seed.value,parent:parentSelect.value,
+  draft={candidate,source:source.value,snapshot,seed:seed.value,
+    parent:parentSelect.selectedIndex<0 ? null : parentSelect.value,
     decision:el('decision').value,reason:el('reason').value,comment:el('comment').value};
 }
 function sameSource() {
