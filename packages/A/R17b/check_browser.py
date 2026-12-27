@@ -42,12 +42,12 @@ def check_pair(root):
         history.ws.store.engine.dispose()
 
 
-def serve(panels, script):
+def serve(panels, script, *, factory=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         token = secrets.token_urlsafe(32)
-        app = application(panels, port, token)
+        app = application(panels, port, token) if factory is None else factory(port, token)
         server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="error", proxy_headers=False))
         worker = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         worker.start()
