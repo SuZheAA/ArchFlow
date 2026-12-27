@@ -3,6 +3,7 @@ const token=location.hash.slice(1);
 const slot=el('slot'), panel=el('panel'), statusBox=el('status'), opacity=el('opacity');
 const labels={N:'无控制',C:'边缘控制',D:'深度控制'};
 const label=row=>labels[row.arm]+' · '+(row.repeat==='cold'?'冷启动':'热运行');
+const reference=el('reference');
 let pins=null, selected=-1;
 let versions=[], generation=0, images=[], timer, expires=0;
 const hash=s=>typeof s==='string' && /^[a-f0-9]{64}$/.test(s);
@@ -24,6 +25,8 @@ function erase(message,failed=false) {
   images=[];
   for(const id of ['source','result']) el(id).width=512;
   for(const id of ['version','digest','numbers','kind','value']) el(id).textContent='';
+  for(const id of ['leftCaption','rightCaption','leftVersion','leftDigest','leftNumbers','difference']) el(id).textContent='';
+  el('leftInfo').hidden=true;
   opacity.value='0';
   pins=null;
   selected=-1;
@@ -66,7 +69,7 @@ function paint() {
     }
   });
 }
-function checkPins(item, layer) {
+function checkPins(item, layer, display) {
   if(item.arm!=='D') {
     if(item.pins!==null) throw Error('unexpected pins');
     return;
@@ -83,6 +86,7 @@ function checkPins(item, layer) {
     if(a!==255 || r!==gray || g!==gray || b!==gray) throw Error('pin');
   }
   mask.width=0;
+  if(!display) return;
   pins=pair;
   el('pinPanel').hidden=false;
   el('near').textContent='近点 · 灰度 '+pair[0].gray;
@@ -112,6 +116,50 @@ async function api(path) {
   if(!response.ok) throw Error('read');
   return response.json();
 }
+function choices() {
+  const current=slot.selectedIndex;
+  reference.replaceChildren(new Option('原输入','input'));
+  versions.forEach((row,i)=>{
+    if(i!==current) reference.add(new Option(label(row),String(i)));
+  });
+}
+async function frame(row) {
+  const item=await api('frame?version='+row.version);
+  if(item.version!==row.version || item.sha256!==row.output_sha256 ||
+     item.arm!==row.arm || item.repeat!==row.repeat || (item.layer===null)!==(row.arm==='N') ||
+     !Number.isInteger(item.valid_seconds) || item.valid_seconds<1 || item.valid_seconds>900 ||
+     ![item.seed,item.steps,item.seconds,item.allocated_mib].every(Number.isFinite)) throw Error('pair');
+  return item;
+}
+async function decode(raw, owned) {
+  if(typeof raw!=='string' || !raw || raw.length>3000000) throw Error('png');
+  const bytes=Uint8Array.from(atob(raw),c=>c.charCodeAt(0));
+  const image=await createImageBitmap(new Blob([bytes],{type:'image/png'}));
+  owned.push(image);
+  if(image.width!==512 || image.height!==512) throw Error('size');
+  return image;
+}
+function numbers(item) {
+  return '种子 '+item.seed+' · 有效步数 '+item.steps+' · 原耗时 '+item.seconds+
+    ' 秒 · 原分配显存峰值 '+item.allocated_mib+' MiB';
+}
+function difference(left,right) {
+  const canvas=document.createElement('canvas');
+  canvas.width=canvas.height=512;
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});
+  const [a,b]=[left,right].map(image=>{
+    ctx.clearRect(0,0,512,512);
+    ctx.drawImage(image,0,0);
+    return ctx.getImageData(0,0,512,512).data;
+  });
+  canvas.width=0;
+  let count=0;
+  for(let i=0;i<a.length;i+=4) {
+    if(a[i+3]!==255 || b[i+3]!==255) throw Error('alpha');
+    if(a[i]!==b[i] || a[i+1]!==b[i+1] || a[i+2]!==b[i+2]) count++;
+  }
+  return count;
+}
 async function show(reload=false) {
   erase('正在重新核对六次调用与文件…');
   const turn=generation;
@@ -126,34 +174,54 @@ async function show(reload=false) {
                    !hash(r.version) || !hash(r.output_sha256))) throw Error('list');
       versions=rows;
       slot.replaceChildren(...rows.map((row,i)=>new Option(label(row),String(i))));
+      choices();
     }
     const index=slot.selectedIndex, row=versions[index];
     const start=Date.now();
-    const item=await api('frame?version='+row.version);
+    const choice=reference.value;
+    const other=choice==='input'?null:versions[Number(choice)];
+    if(choice!=='input' && (!other || other===row || choice==='')) throw Error('selection');
+    const item=await frame(row);
     if(turn!==generation) return;
-    if(item.version!==row.version || item.sha256!==row.output_sha256 ||
-       item.arm!==row.arm || item.repeat!==row.repeat || (item.layer===null)!==(row.arm==='N') ||
-       !Number.isInteger(item.valid_seconds) || item.valid_seconds<1 || item.valid_seconds>900 ||
-       ![item.seed,item.steps,item.seconds,item.allocated_mib].every(Number.isFinite)) throw Error('pair');
-    for(const raw of [item.source,item.result,...(row.arm==='N'?[]:[item.layer])]) {
-      if(typeof raw!=='string' || !raw || raw.length>3000000) throw Error('png');
-      const bytes=Uint8Array.from(atob(raw),c=>c.charCodeAt(0));
-      const image=await createImageBitmap(new Blob([bytes],{type:'image/png'}));
-      decoded.push(image);
+    const left=other?await frame(other):null;
+    if(turn!==generation) return;
+    // 两次读取各自复核整个固定批次。只有同一份输入和配对参数才可对照。
+    if(left) {
+      if(!item.source || typeof item.source!=='string' || item.source.length>3000000 ||
+         left.source!==item.source || left.seed!==item.seed || left.steps!==item.steps) throw Error('batch');
+      if(left.sha256===item.sha256 && left.result!==item.result) throw Error('duplicate output');
+      await decode(item.source,decoded);
+      decoded.pop().close();
       if(turn!==generation) return;
-      if(image.width!==512 || image.height!==512) throw Error('size');
+      const layer=left.arm==='N'?null:await decode(left.layer,decoded);
+      if(turn!==generation) return;
+      checkPins(left,layer,false);
+      if(layer) decoded.pop().close();
     }
-    checkPins(item,decoded[2]);
-    expires=start+item.valid_seconds*1000;
-    if(slot.selectedIndex!==index || expires<=Date.now()) throw Error('stale');
+    for(const raw of [left?left.result:item.source,item.result,...(row.arm==='N'?[]:[item.layer])]) {
+      await decode(raw,decoded);
+      if(turn!==generation) return;
+    }
+    checkPins(item,decoded[2],true);
+    const changed=left?difference(decoded[0],decoded[1]):0;
+    expires=start+Math.min(item.valid_seconds,left?left.valid_seconds:900)*1000;
+    if(slot.selectedIndex!==index || reference.value!==choice || expires<=Date.now()) throw Error('stale');
     timer=setTimeout(()=>erase('显示已到期，请重新核对。',true),expires-Date.now());
     images=decoded.splice(0);
     el('kind').textContent={N:'本次没有控制条件',C:'红色边缘叠加',D:'灰度深度叠加，忽略掩膜外背景'}[item.arm];
     opacity.disabled=item.arm==='N';
     el('version').textContent=item.version;
     el('digest').textContent=item.sha256;
-    el('numbers').textContent='种子 '+item.seed+' · 有效步数 '+item.steps+' · 原耗时 '+item.seconds+
-      ' 秒 · 原分配显存峰值 '+item.allocated_mib+' MiB';
+    el('numbers').textContent=numbers(item);
+    el('rightCaption').textContent='当前输出 · '+label(item);
+    el('leftCaption').textContent=left?'对照输出 · '+label(left):'原输入';
+    if(left) {
+      el('leftVersion').textContent=left.version;
+      el('leftDigest').textContent=left.sha256;
+      el('leftNumbers').textContent=numbers(left);
+      el('difference').textContent=changed+' / 262144 个像素的 RGB 不同。按两份输出原尺寸计算，忽略叠层与标记。';
+      el('leftInfo').hidden=false;
+    }
     paint();
     if(turn!==generation) return;
     statusBox.textContent=label(row)+'，文件与调用已核对。';
@@ -171,11 +239,15 @@ function findVersion() {
     erase('未找到完整版本号。',true);
     return;
   }
-  slot.selectedIndex=index;
+  if(slot.selectedIndex!==index) {
+    slot.selectedIndex=index;
+    choices();
+  }
   show();
 }
 el('search').onsubmit=event=>{event.preventDefault();findVersion();};
-slot.onchange=()=>{el('key').value='';show();};
+slot.onchange=()=>{el('key').value='';choices();show();};
+reference.onchange=()=>{el('key').value='';show();};
 el('retry').onclick=()=>el('key').value.trim()?findVersion():show();
 opacity.oninput=paint;
 el('toggle').onclick=()=>{

@@ -30,3 +30,9 @@ footer{margin-top:28px;border-top:1px solid #c3d2cb;padding-top:12px;font-size:1
 #pinPanel button{background:white;color:#13554a;margin:0 5px 5px 0}
 #pinPanel button[aria-pressed=true]{background:#174f47;color:white}
 #coords{display:inline-block}
+
+.records{display:flex;flex-wrap:wrap;gap:16px}
+.records>div{flex:1 1 340px;min-width:0}
+h2{font-size:18px;margin:0}
+#difference:not(:empty){background:#e5ecf3;padding:10px;color:#1a3654;border-radius:6px}
+#difference:empty{display:none}
