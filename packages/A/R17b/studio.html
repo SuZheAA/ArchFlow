@@ -49,6 +49,25 @@
 <tbody id="lengthRows"></tbody>
 </table>
 </details>
+<details id="planPanel" hidden>
+<summary>核对 SDXL 图生图草案</summary>
+<p>按已登记的视图、提示与种子复算。只核对参数和文字，不运行模型。这里的参数不会用于模拟校样。</p>
+<form id="planForm" autocomplete="off">
+<fieldset id="planInputs" disabled>
+<legend>首轮图生图 · 无条件图</legend>
+<label>重绘强度<input id="strength" type="number" min="0" max="1" step="any" required value="0.6"></label>
+<label>步数<input id="steps" type="number" min="1" max="100" step="1" placeholder="默认 20"></label>
+<label>引导系数<input id="guidance" type="number" min="0" max="20" step="any" placeholder="默认 5"></label>
+<button id="checkPlan">核对草案</button>
+</fieldset>
+<p id="planStatus" role="status"></p>
+<div id="planResult" hidden>
+<p id="planSettings"></p>
+<small>请求摘要</small><code id="planRequest"></code>
+<small>草案摘要 · 含来源及版本</small><code id="planDigest"></code>
+</div>
+</form>
+</details>
 <details id="edgePanel">
 <summary>核对边缘条件 <small>按标准图计算 · 仅预览</small></summary>
 <p>选择阈值，检查轮廓是否与建筑对齐。红线表示检测到的边缘。预览只在本机计算，不会写入校样、任务或版本。</p>

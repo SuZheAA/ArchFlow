@@ -50,3 +50,15 @@ summary{cursor:pointer}
 #lengthTable th,#lengthTable td{padding:6px 4px;text-align:right;border-bottom:1px solid #d2dbd7}
 #lengthTable th:first-child{text-align:left}
 #lengthTable .excess{color:#9c321c;background:#fff3e8;font-weight:600}
+
+#planPanel{margin:16px 0;background:#e5efeb;border-radius:10px;color:#163d38}
+#planPanel>summary{font-weight:600}
+#planInputs{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;border:0;padding:0;margin:0;min-width:0}
+#planInputs label{display:grid;gap:5px;margin:0}
+#planInputs input{width:8em}
+#planInputs legend{padding:0 0 12px;font-weight:600}
+#planInputs button{background:#126755;color:white}
+#planInputs:disabled button{background:#556665}
+#planStatus{font-weight:600;margin:14px 0 0}
+#planResult small{margin:12px 0 4px}
+#planResult code{display:block;font-size:13px;overflow-wrap:anywhere}
