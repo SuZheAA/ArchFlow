@@ -34,9 +34,11 @@ createApp({
       const controller = new AbortController();
       const timer = window.setTimeout(() => controller.abort(), 4500);
       let received = false;
+      let refused = false;
       try {
         const res = await fetch("/api/health", { cache: "no-store", signal: controller.signal });
         received = true;
+        refused = !res.ok && res.headers.get("X-ArchFlow-Proxy") === "refused";
         if (!res.ok) throw Error("HTTP " + res.status);
         if (!res.headers.get("content-type")?.includes("application/json")) throw Error("响应格式有误");
         const data = await res.json();
@@ -45,8 +47,8 @@ createApp({
         state.value = "ready";
         duration.value = Math.round(performance.now() - start);
       } catch (e) {
-        state.value = received ? "invalid" : "error";
-        error.value = controller.signal.aborted ? "请求超时" :
+        state.value = received && !refused && !controller.signal.aborted ? "invalid" : "error";
+        error.value = controller.signal.aborted ? "请求超时" : refused ? "后端拒绝连接" :
           e instanceof Error && e.message.startsWith("HTTP") ? e.message : "未收到有效响应";
       } finally {
         clearTimeout(timer);
