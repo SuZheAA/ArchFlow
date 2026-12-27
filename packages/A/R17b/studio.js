@@ -5,7 +5,7 @@ let snapshot=null, busy=false;
 const revision=el('revision'), parentSelect=el('parent'), reopen=el('reopen');
 const parents=new Map();
 let candidate=null;
-// 仅在本标签页暂存因边缘预览中断的取舍。保留输入，不保留图像或提交许可。
+// 仅在本标签页暂存因辅助预览中断的取舍。保留输入，不保留图像或提交许可。
 let draft=null;
 function rememberDraft() {
   if(!candidate) return;
@@ -115,6 +115,64 @@ revision.onsubmit=async event=>{
     }
   } finally {lock(false);}
 };
+const lengthPanel=el('lengthPanel'), lengthStatus=el('lengthStatus'), measure=el('measureLengths');
+function clearLengths() {
+  el('lengthRows').replaceChildren();
+  lengthStatus.textContent='';
+  el('lengthTable').hidden=true;
+}
+function renderLengths(data) {
+  const labels=new Map(Object.entries({subject:'主体',site:'场地',view:'视图',camera:'相机',
+    materials:'材质',light:'光照',weather:'天气',style:'风格',preserve:'保留项',height:'高度'}));
+  if(data.stage!=='length_preview' || data.revision!=='462165984030d82259a11f4367a4eed129e94a7b' ||
+     data.limit!==77 || JSON.stringify(data.tokenizers)!=='["tokenizer","tokenizer_2"]' ||
+     data.negative!==null || !Array.isArray(data.prefixes)) throw Error('scope');
+  // 当前校样不支持负提示，保留项和高度可省略。
+  const keys=data.prefixes.map(r=>r.field);
+  const expected=[...labels.keys()].filter(k=>!['height','preserve'].includes(k) || keys.includes(k));
+  if(JSON.stringify(keys)!==JSON.stringify(expected)) throw Error('fields');
+  const fragment=document.createDocumentFragment();
+  for(const {field,counts} of data.prefixes) {
+    if(!Array.isArray(counts) || counts.length!==2 ||
+       !counts.every(n=>Number.isSafeInteger(n) && n>=2)) throw Error('counts');
+    const row=document.createElement('tr'), label=document.createElement('th');
+    label.scope='row';
+    label.textContent=labels.get(field);
+    row.append(label);
+    for(const n of counts) {
+      const cell=document.createElement('td');
+      cell.textContent=n>77?n+' 超限':String(n);
+      if(n>77) cell.className='excess';
+      row.append(cell);
+    }
+    fragment.append(row);
+  }
+  const last=data.prefixes.at(-1);
+  const over=data.prefixes.find(r=>r.counts.some(n=>n>77));
+  const summary=last.counts.some(n=>n>77)?'全文超限，首次超限在'+labels.get(over.field)+'段。请精简后重新核对。':
+    '全文在长度范围内，仅供核对。';
+  el('lengthRows').replaceChildren(fragment);
+  el('lengthTable').hidden=false;
+  lengthStatus.textContent='第一套 '+last.counts[0]+'，第二套 '+last.counts[1]+'。'+summary;
+}
+measure.onclick=async ()=>{
+  if(busy || !snapshot || lengthPanel.hidden) return;
+  const index=Number(source.value), selected=snapshot;
+  lock(true);
+  clearLengths();
+  lengthStatus.textContent='正在本机核对两套词表和模板…';
+  try {
+    const data=await (await api('lengths',{source:index,configuration:selected})).json();
+    if(snapshot!==selected || Number(source.value)!==index) {clearLengths();return;}
+    if(data.source!==index || data.configuration!==selected) throw Error('configuration');
+    renderLengths(data.report);
+  } catch {
+    rememberDraft();
+    clear();
+    note.textContent='未能核对提示长度，请检查授权、模板与本机分词环境后重新核对。';
+    if(draft) note.textContent+=' 本页已暂存取舍。重新核对后确认同一任务可恢复。';
+  } finally {lock(false);}
+};
 const edgeImage=el('edgeImage'), edgeForm=el('edges'), edgeStatus=el('edgeStatus');
 function clearEdges() {
   el('edgeResult').hidden=true;
@@ -183,6 +241,7 @@ async function checksum(blob) {
 function lock(on) {
   busy=on;
   el('edgeInputs').disabled=on || !snapshot;
+  measure.disabled=on || !snapshot || lengthPanel.hidden;
   updateSave();
   source.disabled=on || source.options.length===0;
   el('reload').disabled=on;
@@ -201,6 +260,9 @@ function reset() {
   note.textContent='';
 }
 function clear() {
+  lengthPanel.hidden=true;
+  lengthPanel.open=false;
+  clearLengths();
   clearEdges();
   reset();
   snapshot=null;
@@ -260,6 +322,7 @@ async function refresh() {
     el('meta').textContent='提示 v'+data.version+' · '+data.model;
     seed.value=String(data.seed);
     snapshot=data.configuration;
+    lengthPanel.hidden=data.length_preview!==true;
     for(const item of data.parents??[]) {
       const label='已核对历史版 · 种子 '+item.seed+' · '+item.version.slice(0,12);
       parents.set(item.version,{source:snapshot,label});

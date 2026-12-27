@@ -38,6 +38,17 @@
 <a id="open" hidden>查看原图与校样</a>
 </form>
 </section>
+<details id="lengthPanel" hidden>
+<summary>核对 SDXL 提示长度</summary>
+<p>按当前文字逐段累计计数，两套上限各为 77，含起止符。本机检查不截断文字，不提交任务，也不改变模拟校样。</p>
+<button type="button" id="measureLengths" disabled>计算两套长度</button>
+<p id="lengthStatus" role="status"></p>
+<table id="lengthTable" hidden>
+<caption>从开头到各段的累计词元数</caption>
+<thead><tr><th scope="col">字段</th><th scope="col">第一套</th><th scope="col">第二套</th></tr></thead>
+<tbody id="lengthRows"></tbody>
+</table>
+</details>
 <details id="edgePanel">
 <summary>核对边缘条件 <small>按标准图计算 · 仅预览</small></summary>
 <p>选择阈值，检查轮廓是否与建筑对齐。红线表示检测到的边缘。预览只在本机计算，不会写入校样、任务或版本。</p>
