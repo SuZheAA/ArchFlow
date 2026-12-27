@@ -174,8 +174,53 @@ try {
       await $('#retry').click();
       await ready();
     }
+    // 模拟两次读取交叠。先完成过期的第一次，第二次仍在等回包。
+    let releaseOld,releaseCurrent;
+    const old=new Promise(resolve=>{releaseOld=resolve});
+    const current=new Promise(resolve=>{releaseCurrent=resolve});
+    const route='**/api/paired/frame?*';
+    await page.route(route,async r=>{
+      await (r.request().url().endsWith(versions[0])?old:current);
+      return r.continue();
+    },{times:2});
+    let started=page.waitForRequest(route);
+    await page.evaluate(()=>{window.firstRead=show()});
+    await started;
+    started=page.waitForRequest(route);
+    await page.evaluate(()=>{
+      document.getElementById('slot').value='1';
+      document.getElementById('slot').dispatchEvent(new Event('change'));
+    });
+    await started;
+    releaseOld();
+    await page.evaluate(()=>window.firstRead);
+    const locked=await page.evaluate(()=>['slot','reference','retry','key','find'].every(
+      id=>document.getElementById(id).matches(':disabled')));
+    const blank=await pixels();
+    releaseCurrent();
+    await ready();
+    assert(locked);
+    assert.deepEqual(blank,[0,0]);
+    assert.equal(await $('#version').textContent(),versions[1]);
+    await $('#key').fill(initial);
+    await page.keyboard.press('Enter');
+    await ready();
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'key');
+    await $('#find').click();
+    await ready();
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'find');
+    await page.route(route,r=>r.fulfill({status:409,body:''}),{times:1});
+    await $('#slot').focus();
+    await page.keyboard.press('ArrowDown');
+    await failed();
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'slot');
+    await $('#retry').focus();
+    await page.keyboard.press('Enter');
+    await ready();
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'retry');
+    assert.equal(await $('#version').textContent(),versions[1]);
     assert.deepEqual(errors,[]);
-    console.log('PASS',width,'six versions, paired outputs, recipe checks, left failures, depth pins, overlays, zoom, failed reads, expiry, retry, no writes');
+    console.log('PASS',width,'overlapping reads, keyboard retry, six versions, paired outputs, recipe checks, left failures, depth pins, overlays, zoom, failed reads, expiry, retry, no writes');
     await page.close();
   }
 } catch(e) {
