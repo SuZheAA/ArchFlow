@@ -72,7 +72,7 @@ def test_reject_before_start(monkeypatch):
         sdxl.checked_prompt(snapshot(changed), changed, **PATHS)
 
 
-@pytest.mark.parametrize("fault", ["timeout", "output", "missing", "mismatch", "eos", "malformed", "short"])
+@pytest.mark.parametrize("fault", ["timeout", "output", "missing", "out_of_range", "eos", "malformed", "short"])
 def test_worker_failure(monkeypatch, fault):
     def measure(python, model, texts):
         if fault == "timeout":
@@ -82,8 +82,8 @@ def test_worker_failure(monkeypatch, fault):
         rows = tables(texts, lambda t: 4)
         if fault == "missing":
             del rows["tokenizer_2"]
-        elif fault == "mismatch":
-            rows["tokenizer_2"][0][1] = 3
+        elif fault == "out_of_range":
+            rows["tokenizer_2"][0][1] = 49408
         else:
             for r in rows.values():
                 if fault == "short":
