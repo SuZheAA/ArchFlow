@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from packages.A.R04c.workflow import Workflow, CID, capability
 from packages.A.R16b.projects import Projects, ProjectError
 from .preview import Preview, application
+from .studio_edges import EdgeRequest, preview
 
 
 class Submit(BaseModel):
@@ -86,6 +87,14 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_par
         if row["sha256"] != ref["original_sha256"]:
             raise ProjectError("DIGEST_MISMATCH")
         return Response(data, media_type=row["media_type"])
+
+    @app.post("/api/studio/edges")
+    def edges(body: EdgeRequest):
+        with serial:
+            if (body.source >= len(sources) or sources[body.source] != body.configuration
+                    or body.low >= body.high):
+                raise ProjectError("PARAMETER_INVALID")
+            return preview(flow.archive, pid, load, body)
 
     @app.post("/api/studio/submit")
     def submit(body: Submit):

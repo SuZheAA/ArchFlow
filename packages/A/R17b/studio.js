@@ -91,8 +91,73 @@ revision.onsubmit=async event=>{
     }
   } finally {lock(false);}
 };
+const edgeImage=el('edgeImage'), edgeForm=el('edges'), edgeStatus=el('edgeStatus');
+function clearEdges() {
+  el('edgeResult').hidden=true;
+  el('edgeProof').open=false;
+  el('edgeHash').textContent=el('edgeLabel').textContent=edgeStatus.textContent='';
+  if(edgeImage.hasAttribute('src')) URL.revokeObjectURL(edgeImage.src);
+  edgeImage.removeAttribute('src');
+  el('edgeFrame').classList.remove('large');
+  el('edgeZoom').setAttribute('aria-pressed','false');
+  el('edgeZoom').textContent='放大查看';
+}
+el('edgeZoom').onclick=()=>{
+  const large=el('edgeFrame').classList.toggle('large');
+  el('edgeZoom').setAttribute('aria-pressed',String(large));
+  el('edgeZoom').textContent=large?'适应窗口':'放大查看';
+};
+edgeForm.oninput=clearEdges;
+edgeForm.onsubmit=async event=>{
+  event.preventDefault();
+  if(busy || !snapshot) return;
+  clearEdges();
+  const low=el('edgeLow').valueAsNumber, high=el('edgeHigh').valueAsNumber;
+  if(!(low<high)) {
+    edgeStatus.textContent='请将低阈值设为小于高阈值的整数。';
+    return;
+  }
+  const mode=el('edgeMode').value, index=Number(source.value), selected=snapshot;
+  const matches=()=>snapshot===selected && Number(source.value)===index &&
+    low===el('edgeLow').valueAsNumber && high===el('edgeHigh').valueAsNumber && mode===el('edgeMode').value;
+  lock(true);
+  edgeStatus.textContent='正在核对授权并重算边缘…';
+  try {
+    const r=await api('edges',{source:index,configuration:selected,low,high,mode});
+    const blob=await r.blob();
+    const raw=r.headers.get('x-edge-sha256');
+    const pixels=r.headers.get('x-edge-pixels');
+    const sum=await checksum(blob);
+    if(!/^(0|[1-9]\d*)$/.test(pixels??'') ||
+       r.headers.get('x-edge-request')!==[selected,low,high,mode].join(':') ||
+       blob.type!=='image/png' || !/^[0-9a-f]{64}$/.test(raw??'') ||
+       r.headers.get('x-image-sha256')!==sum || (mode==='edges' && raw!==sum))
+      throw Error('edge');
+    if(!matches()) return;
+    edgeImage.src=URL.createObjectURL(blob);
+    await edgeImage.decode();
+    if(!matches()) {clearEdges();return;}
+    if(Number(pixels)>edgeImage.naturalWidth*edgeImage.naturalHeight) throw Error('count');
+    el('edgeHash').textContent=raw;
+    el('edgeLabel').textContent=el('host').textContent+' · '+low+' / '+high+' · '+
+      el('edgeMode').selectedOptions[0].textContent;
+    el('edgeResult').hidden=false;
+    edgeStatus.textContent=pixels==='0'?'未检测到边缘，可降低阈值再试。':
+      '检测到 '+Number(pixels).toLocaleString('zh-CN')+' 个边缘像素。仅供查看。';
+  } catch {
+    parents.clear();
+    clear();
+    edgeStatus.textContent='未能核验边缘图。请重新核对授权、源图与配置。';
+    note.textContent=edgeStatus.textContent;
+  } finally {lock(false);}
+};
+async function checksum(blob) {
+  const sum=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
+  return Array.from(new Uint8Array(sum),b=>b.toString(16).padStart(2,'0')).join('');
+}
 function lock(on) {
   busy=on;
+  el('edgeInputs').disabled=on || !snapshot;
   updateSave();
   source.disabled=on || source.options.length===0;
   el('reload').disabled=on;
@@ -111,6 +176,7 @@ function reset() {
   note.textContent='';
 }
 function clear() {
+  clearEdges();
   reset();
   snapshot=null;
   seed.value='';
@@ -143,8 +209,7 @@ async function refresh() {
     const query='?index='+source.value;
     const data=await (await api('source'+query)).json();
     const blob=await (await api('image'+query)).blob();
-    const sum=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
-    if(Array.from(new Uint8Array(sum),b=>b.toString(16).padStart(2,'0')).join('')!==data.sha256)
+    if(await checksum(blob)!==data.sha256)
       throw Error('digest');
     image.src=URL.createObjectURL(blob);
     await image.decode();

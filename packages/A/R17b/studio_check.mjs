@@ -1,6 +1,7 @@
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 import assert from 'node:assert/strict';
+import {checkEdges} from './edges_check.mjs';
 
 const {chromium}=createRequire(resolve(process.env.ARCHFLOW_CI || 'engineering/ci','package.json'))('@playwright/test');
 const [port,host]=process.argv.slice(2);
@@ -59,6 +60,7 @@ try {
       const projection=i?'平行':'透视';
       await page.waitForFunction(p=>document.getElementById('host').textContent.endsWith(p),projection);
       assert.equal(await $('#host').textContent(),host+' · '+projection);
+      if(!process.env.STUDIO_VERSIONS) await checkEdges(page,origin,projection);
       assert.match(await $('#sha').textContent(),/^[a-f0-9]{64}$/);
       assert(await $('#submit').isDisabled());
       await $('#confirm').check();

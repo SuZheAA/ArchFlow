@@ -22,6 +22,22 @@ summary{cursor:pointer}
 #validation{color:#8b3218}
 #revision input[aria-invalid=true]{border-color:#ac4523}
 #save{background:#126755;color:white}
+#edgePanel{margin-top:20px;background:#e5efeb;color:#163d38;border-radius:10px}
+#edgePanel>summary{cursor:pointer;font-weight:650}
+#edgePanel>summary small{font-weight:400;display:inline-block;margin-left:10px}
+#edgeInputs{display:flex;gap:12px;flex-wrap:wrap;min-width:0;margin:0;padding:0;border:0;align-items:flex-end}
+#edgeInputs legend{padding:0 0 10px;font-weight:600}
+#edgeInputs label{margin:0;display:grid;gap:4px}
+#edgeInputs input{width:7em}
+#edgeInputs button{background:#126755;color:white}
+#edgeInputs:disabled button{background:#556665}
+#edges small{margin-bottom:0}
+#edgeStatus:not(:empty){display:block;margin-top:12px;font-weight:600}
+#edgeResult{margin-top:14px}
+#edgeFrame{height:clamp(280px,62vh,840px)}
+#edgeFrame:not(.large){width:100%;height:auto;aspect-ratio:1;max-height:clamp(280px,62vh,840px)}
+#edgeFrame.large img{min-width:100%;width:auto;max-width:none}
+#edgeFrame.large{display:block;overflow:auto}
 @media(max-width:800px){
  .layout{grid-template-columns:minmax(0,1fr)}
  figure div{height:34vh}
