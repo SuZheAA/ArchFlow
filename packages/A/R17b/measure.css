@@ -1,0 +1,20 @@
+* {box-sizing:border-box}
+body {margin:0; color:#18363b; background:#f4f6f6; font:16px/1.55 system-ui,sans-serif}
+main {max-width:1180px; margin:auto; padding:1rem}
+fieldset {border:0; margin:0; padding:0; min-width:0}
+header,.choices,.tools,footer {display:flex; align-items:center; flex-wrap:wrap; gap:.6rem}
+header {font-size:1.25rem; justify-content:space-between}
+p {margin:.6rem 0}
+#status {color:#874a13}
+select,button {font:inherit; background:white; color:inherit; border:1px solid #728989;
+  border-radius:.4rem; padding:.4rem .7rem; max-width:100%}
+label {min-width:0; max-width:100%; overflow-wrap:anywhere}
+button:enabled {cursor:pointer}
+:focus-visible {outline:3px solid #155ab3; outline-offset:2px}
+button:disabled {opacity:.55}
+#save {color:white; background:#00675c; border-color:#00675c}
+canvas {display:block; background:#243136; width:100%; height:clamp(260px,53vh,720px);
+  cursor:crosshair; touch-action:none; margin:.85rem 0}
+output {font-variant-numeric:tabular-nums; margin-right:auto}
+footer {justify-content:space-between; margin:1rem 0; padding-top:.6rem; border-top:1px solid #bbcaca}
+footer p {font-weight:600}
