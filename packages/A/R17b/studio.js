@@ -222,7 +222,9 @@ async function inspectInputs() {
 }
 el('checkInputs').onclick=inspectInputs;
 function clearInputs() {
+  clearControl();
   el('cpuDetails').hidden=true;
+  el('checkControl').disabled=true;
   for(const id of ['cpuStatus','cpuTensor','cpuDigest']) el(id).textContent='';
 }
 function clearPlan() {
@@ -349,7 +351,53 @@ async function checkPlan(restoring) {
   } finally {lock(false);}
 }
 const edgeImage=el('edgeImage'), edgeForm=el('edges'), edgeStatus=el('edgeStatus');
+let seenEdges=null;
+function clearControl() {
+  el('controlStatus').textContent=el('controlTensor').textContent=el('controlDigest').textContent='';
+  el('controlDetails').hidden=true;
+}
+function controlInput() {
+  if(!snapshot || !seenEdges || el('controlPanel').hidden || el('cpuDetails').hidden ||
+     el('edgeResult').hidden || el('planResult').hidden || seed.value!==originalSeed ||
+     seenEdges.low!==el('edgeLow').valueAsNumber || seenEdges.high!==el('edgeHigh').valueAsNumber ||
+     seenEdges.hash!==el('edgeHash').textContent || !seenEdges.pixels) return null;
+  return {source:Number(source.value),configuration:snapshot,seed:Number(originalSeed),...planOptions(),
+          draft_sha256:el('planDigest').textContent,input_receipt_sha256:el('cpuDigest').textContent,
+          low:seenEdges.low,high:seenEdges.high,edge_sha256:seenEdges.hash};
+}
+el('checkControl').onclick=async()=>{
+  const input=controlInput();
+  if(busy || !input) return;
+  clearControl();
+  lock(true);
+  el('controlStatus').textContent='正在核对来源、原图与条件张量…';
+  try {
+    const {record:r,source:index,configuration}=await (await api('sdxl-canny',input)).json();
+    const {receipt_sha256,...fields}=r;
+    const actual=await checksum(new Blob([JSON.stringify(fields,Object.keys(fields).sort())]));
+    if(JSON.stringify(controlInput())!==JSON.stringify(input)) {clearControl();return;}
+    if(index!==input.source || configuration!==input.configuration || receipt_sha256!==actual ||
+       r.stage!=='sdxl_canny_verified' || r.executable!==false || r.inference!==false ||
+       !['draft_sha256','input_receipt_sha256','low','high','edge_sha256'].every(k=>r[k]===input[k]) ||
+       r.edge_pixels!==seenEdges.pixels || r.classifier_free_guidance!==((input.guidance_scale??5)>1) ||
+       ![r.tensor_sha256,r.control_receipt_sha256,r.extraction_sha256].every(
+          s=>typeof s==='string' && /^[0-9a-f]{64}$/.test(s))) throw Error('control');
+    el('controlStatus').textContent='边缘输入已核对。阈值 '+r.low+' / '+r.high+'，'+
+      r.edge_pixels.toLocaleString('zh-CN')+' 个边缘像素。未执行条件生成。';
+    el('controlTensor').textContent=r.tensor_sha256;
+    el('controlDigest').textContent=r.receipt_sha256;
+    el('controlDetails').hidden=false;
+  } catch {
+    rememberDraft();
+    clear();
+    note.textContent='条件输入核对失败。请检查授权、版本和本机配置后重新核对。';
+    if(draft) note.textContent+=' 本页已暂存取舍，确认同一任务后可恢复。';
+  } finally {lock(false);}
+};
 function clearEdges() {
+  clearControl();
+  seenEdges=null;
+  el('checkControl').disabled=true;
   el('edgeResult').hidden=true;
   el('edgeProof').open=false;
   el('edgeHash').textContent=el('edgeLabel').textContent=edgeStatus.textContent='';
@@ -395,6 +443,7 @@ edgeForm.onsubmit=async event=>{
     await edgeImage.decode();
     if(!matches()) {clearEdges();return;}
     if(Number(pixels)>edgeImage.naturalWidth*edgeImage.naturalHeight) throw Error('count');
+    seenEdges={low,high,hash:raw,pixels:Number(pixels)};
     el('edgeHash').textContent=raw;
     el('edgeLabel').textContent=el('host').textContent+' · '+low+' / '+high+' · '+
       el('edgeMode').selectedOptions[0].textContent;
@@ -419,6 +468,7 @@ function lock(on) {
   el('planInputs').disabled=on || !snapshot || planPanel.hidden || seed.value!==originalSeed;
   el('restoreInputs').disabled=el('planInputs').disabled;
   el('checkInputs').disabled=el('planInputs').disabled;
+  el('checkControl').disabled=on || !controlInput();
   measure.disabled=on || !snapshot || lengthPanel.hidden;
   updateSave();
   source.disabled=on || source.options.length===0;
@@ -438,6 +488,7 @@ function reset() {
   note.textContent='';
 }
 function clear() {
+  el('controlPanel').hidden=true;
   planPanel.hidden=true;
   planPanel.open=false;
   originalSeed=null;
@@ -509,6 +560,7 @@ async function refresh() {
     originalSeed=seed.value;
     planPanel.hidden=lengthPanel.hidden || data.draft_preview!==true;
     el('cpuPanel').hidden=planPanel.hidden || data.input_preview!==true;
+    el('controlPanel').hidden=el('cpuPanel').hidden || data.canny_preview!==true;
     for(const item of data.parents??[]) {
       const label='已核对历史版 · 种子 '+item.seed+' · '+item.version.slice(0,12);
       parents.set(item.version,{source:snapshot,label});

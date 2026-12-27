@@ -105,6 +105,15 @@
 <div id="edgeFrame"><img id="edgeImage" alt="标准图上的边缘预览"></div>
 <details id="edgeProof"><summary>黑底白线图 SHA-256</summary><code id="edgeHash"></code></details>
 </figure>
+<div id="controlPanel" hidden>
+<p>先在上方核对 SDXL 草案及 CPU 输入，再计算有边缘的预览。两者齐备后可检查这张图的条件张量。</p>
+<button type="button" id="checkControl" disabled>核对 ControlNet 边缘输入</button>
+<p id="controlStatus" role="status"></p>
+<div id="controlDetails" hidden>
+<small>条件张量摘要</small><code id="controlTensor"></code>
+<small>配对核对回执</small><code id="controlDigest"></code>
+</div>
+</div>
 </details>
 <form id="revision" hidden autocomplete="off">
 <h2>保存模拟版本</h2>

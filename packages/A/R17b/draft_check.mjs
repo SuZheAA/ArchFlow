@@ -15,7 +15,7 @@ try {
     await page.route('**/*', r=>{
       const url=r.request().url();
       if(url.startsWith('blob:') || (url.startsWith(origin+'/') && r.request().method()==='GET')) return r.continue();
-      if([origin+'/api/studio/sdxl-draft',origin+'/api/studio/sdxl-inputs'].includes(url) &&
+      if(['sdxl-draft','sdxl-inputs','edges','sdxl-canny'].some(p=>url===origin+'/api/studio/'+p) &&
          r.request().method()==='POST') return r.continue();
       errors.push('external or write');
       return r.abort();
@@ -54,6 +54,51 @@ try {
     assert((await $('#cpuStatus').textContent()).includes('12 / 20'));
     assert.equal((await $('#cpuDigest').textContent()).length,64);
     assert.equal(await $('#cpuTensor').textContent(),'3'.repeat(64));
+    await $('#edgePanel > summary').click();
+    const edges=async()=>{
+      await $('#edges button').click();
+      await $('#edgeImage').waitFor();
+      await page.waitForFunction(()=>!document.getElementById('reload').disabled);
+    };
+    const pair=async()=>{
+      const end=page.waitForResponse(r=>r.url()===origin+'/api/studio/sdxl-canny');
+      await $('#checkControl').click();
+      await end;
+      await page.waitForFunction(()=>!document.getElementById('reload').disabled);
+    };
+    assert(await $('#checkControl').isDisabled());
+    await edges();
+    await pair();
+    assert.equal(await $('#controlTensor').textContent(),'2'.repeat(64));
+    assert((await $('#controlStatus').textContent()).includes('100 / 200'));
+    assert.equal((await $('#controlDigest').textContent()).length,64);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await $('#edgeLow').fill('50');
+    assert(await $('#checkControl').isDisabled());
+    assert.equal(await $('#controlDigest').textContent(),'');
+    await edges();
+    await pair();
+    assert((await $('#controlStatus').textContent()).includes('50 / 200'));
+    await $('#strength').fill('0.55');
+    assert(await $('#checkControl').isDisabled());
+    assert.equal(await $('#controlDigest').textContent(),'');
+    await $('#strength').fill('0.6');
+    await check();
+    await inspect();
+    await page.route('**/api/studio/sdxl-canny',async r=>{
+      const response=await r.fetch();
+      const body=await response.json();
+      body.record.tensor_sha256='a'.repeat(64);
+      await r.fulfill({response,json:body});
+    },{times:1});
+    await pair();
+    assert(await $('#image').isHidden());
+    assert.equal(await $('#controlDigest').textContent(),'');
+    await $('#reload').click();
+    await $('#image').waitFor();
+    await $('#planPanel summary').click();
+    await check();
+    await inspect();
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await $('#strength').fill('0.55');
     assert(await $('#cpuPanel').isHidden());
@@ -166,7 +211,7 @@ try {
     await $('#image').waitFor();
     assert(await $('#submit').isDisabled()&&!await $('#confirm').isChecked());
     assert.deepEqual(errors,[]);
-    console.log('PASS',host,width,'restore, wrong source, tampering, defaults, overrides, too few steps, overflow, seed, CPU inputs, mixed response, recovery');
+    console.log('PASS',host,width,'restore, wrong source, tampering, defaults, overrides, too few steps, overflow, seed, CPU inputs, Canny pairing, mixed response, recovery');
     await page.close();
   }
 }finally{await browser.close()}
