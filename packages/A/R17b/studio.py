@@ -70,7 +70,7 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_par
     @app.get("/api/studio/sources")
     def count(menu: bool = False):
         if menu and alternatives:
-            return catalog(flow, pid, primary, sources, alternatives)
+            return catalog(flow, pid, primary, sources, alternatives, omit_denied=True)
         return len(sources)
 
     @app.get("/api/studio/source")

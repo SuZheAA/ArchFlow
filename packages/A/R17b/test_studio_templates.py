@@ -56,8 +56,76 @@ def test_menu_and_selection(tmp_path, prefix):
             assert flow.configs.load(pid, keys[0])["request"]["brief"]["version"] == 1
             aid = flow.configs.load(pid, second)["reference"]["view"]["asset_id"]
             flow.archive.revoke(pid, aid)
-            assert (await c.get(path+"sources?menu=true")).status_code == 409
+            assert (await c.get(path+"sources?menu=true")).json() == [menu[2]]
+            for i in (0, 2):
+                assert (await c.get(path+f"source?index={i}")).status_code == 409
+                assert (await c.get(path+f"image?index={i}")).status_code == 409
             assert (await c.post(path+"submit", json=request)).status_code == 409
+            other = (await c.get(path+"source?index=1")).json()
+            assert other["configuration"] == keys[1]
+            assert (await c.post(path+"submit", json=dict(body(keys[1], 42), source=1))).json()["created"]
+            # 全部失效时不返回空菜单或退回默认视图。
+            flow.archive.revoke(pid, flow.configs.load(pid, keys[1])["reference"]["view"]["asset_id"])
+            assert (await c.get(path+"sources?menu=true")).status_code == 409
+
+    asyncio.run(check())
+
+
+def test_unavailable_view_group(tmp_path, monkeypatch):
+    flow, pid, keys, second = setup_project(tmp_path)
+    options = [(keys[0], second)]
+    app = studio(flow, pid, keys, 8731, AUTH["X-Preview"], also_configurations=options)
+    load = flow.configs.load
+    issue = "AUTH_DENIED"
+
+    def check_load(p, k):
+        if k == second:
+            raise ProjectError(issue)
+        return load(p, k)
+
+    monkeypatch.setattr(flow.configs, "load", check_load)
+    with pytest.raises(ProjectError, match="AUTH_DENIED"):
+        studio(flow, pid, keys, 8731, "local", also_configurations=options)
+
+    async def check():
+        nonlocal issue
+        async with client(app) as c:
+            c.headers.update(AUTH)
+            path = "/api/studio/sources?menu=true"
+            assert (await c.get(path)).json() == [dict(view=1, index=1, version=1, configuration=keys[1])]
+            for issue in ("VERSION_STALE", "DIGEST_MISMATCH", "PROJECT_ARCHIVED"):
+                assert (await c.get(path)).status_code == 409
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("when", [0, 1, 2, 3])
+def test_revoke_during_menu_is_not_a_partial_success(tmp_path, monkeypatch, when):
+    flow, pid, keys, second = setup_project(tmp_path)
+    app = studio(flow, pid, keys, 8731, AUTH["X-Preview"], also_configurations=[(keys[0], second)])
+    load = flow.configs.load
+    asset = load(pid, keys[1])["reference"]["view"]["asset_id"]
+    calls = 0
+
+    def invalidate(p, k):
+        nonlocal calls
+        config = load(p, k)
+        if calls == when:
+            flow.archive.revoke(pid, asset)
+        calls += 1
+        return config
+
+    monkeypatch.setattr(flow.configs, "load", invalidate)
+
+    async def check():
+        async with client(app) as c:
+            c.headers.update(AUTH)
+            path = "/api/studio/sources?menu=true"
+            first = await c.get(path)
+            assert first.status_code == 409 and not first.content
+            recovered = (await c.get(path)).json()
+            assert [r["index"] for r in recovered] == [0, 2]
+            assert [r["configuration"] for r in recovered] == [keys[0], second]
 
     asyncio.run(check())
 
@@ -108,5 +176,13 @@ if __name__ == "__main__":
                 serve([], "templates_check.mjs", factory=lambda port, token: studio(
                     flow, pid, keys, port, token, allow_version_save=True,
                     also_configurations=[(keys[0], second)]))
+
+                def after_revoke(port, token):
+                    app = studio(flow, pid, keys, port, token, allow_version_save=True,
+                                 also_configurations=[(keys[0], second)])
+                    flow.archive.revoke(pid, flow.configs.load(pid, keys[0])["reference"]["view"]["asset_id"])
+                    return app
+
+                serve([], "remaining_check.mjs", factory=after_revoke)
             finally:
                 flow.archive.ws.store.engine.dispose()
