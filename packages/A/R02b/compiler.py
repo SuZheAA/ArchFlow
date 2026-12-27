@@ -221,16 +221,33 @@ def replay(snapshot, capability, **inputs):
     return built["prompt"]
 
 
-@guarded
-def check_lengths(prompt, capability, counters, *, segments=None):
-    """由适配器传入已验证的本地分词函数。无可用函数时拒绝，不回退到字符数。"""
-    checks = []
+def _prefixes(segments, language):
+    prefix = ""
+    for row in segments:
+        if row["key"] == "avoid":
+            continue
+        if language == "zh":
+            prefix += row["zh"].rstrip("。") + "。"
+        else:
+            prefix += (" " if prefix else "") + row["en"]
+        yield row["key"], prefix
+
+
+def _tokenizer_specs(capability):
     specs = capability["tokenizers"]
     if capability["model"]["model_id"] == "stabilityai/stable-diffusion-xl-base-1.0":
         names = {capability["model"]["model_id"] + suffix for suffix in ("/tokenizer", "/tokenizer_2")}
         if (len(specs) != 2 or {s["tokenizer"] for s in specs} != names
                 or any(s["limit"] != 77 or s["revision"] != capability["model"]["revision"] for s in specs)):
             raise InvalidBrief({"/tokenizers": "须提供同修订的两套 SDXL 分词器"})
+    return specs
+
+
+@guarded
+def check_lengths(prompt, capability, counters, *, segments=None):
+    """由适配器传入已验证的本地分词函数。无可用函数时拒绝，不回退到字符数。"""
+    checks = []
+    specs = _tokenizer_specs(capability)
     for spec in specs:
         key = spec["tokenizer"], spec["revision"]
         if key not in counters:
@@ -247,16 +264,10 @@ def check_lengths(prompt, capability, counters, *, segments=None):
                     if side == "positive" and segments:
                         affected = []
                         prefix = ""
-                        for row in segments:
-                            if row["key"] == "avoid":
-                                continue
-                            if prompt["language"] == "zh":
-                                prefix += row["zh"].rstrip("。") + "。"
-                            else:
-                                prefix += (" " if prefix else "") + row["en"]
+                        for field, prefix in _prefixes(segments, prompt["language"]):
                             ids = counters[key](prefix, add_special_tokens=True, padding=False, truncation=False)
                             if len(ids) > spec["limit"]:
-                                affected.append(row["key"])
+                                affected.append(field)
                         if prefix != text:
                             raise InvalidBrief({"/segments": "分段与提示不符"})
                     raise InvalidBrief({"/prompt/" + side: f"{key[0]} 计数 {amount}，上限 {spec['limit']}，"
