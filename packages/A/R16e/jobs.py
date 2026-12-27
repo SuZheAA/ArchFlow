@@ -1,5 +1,6 @@
 """单机模拟执行账本。回执只允许受信执行器提交。"""
 from contextlib import contextmanager
+from copy import deepcopy
 from hashlib import sha256
 import json
 import os
@@ -34,8 +35,29 @@ def start(run):
 
 
 class Jobs:
-    def __init__(self, workspace):
+    def __init__(self, workspace, *, simulated=()):
         self.ws = workspace
+        # 能力只能由受信执行器在构造时提供。未绑定时仍可查历史。
+        self._tasks = {}
+        for cap in deepcopy(tuple(simulated)):
+            validate(cap, "capability")
+            cid = cap["capability_id"]
+            if (cid in self._tasks or cap["mode"] != "simulated" or cap["provider"] != "local"
+                    or cap["billing"] != "free" or cap["data_egress"] != "none"):
+                raise ProjectError("FIELD_UNSUPPORTED")
+            self._tasks[cid] = frozenset(cap["tasks"])
+
+    def _check(self, request):
+        if (not isinstance(request, dict) or type(request.get("capability_id")) is not str
+                or type(request.get("task")) is not str
+                or request["task"] not in self._tasks.get(request["capability_id"], ())):
+            raise ProjectError("FIELD_UNSUPPORTED")
+
+    def _writable(self, item):
+        run = item["run"]
+        if item.get("mode") != "simulated" or digest(run["request"]) != run["request_sha256"]:
+            raise ProjectError("STATE_INCONSISTENT")
+        self._check(run["request"])
 
     @contextmanager
     def transaction(self, pid):
@@ -58,6 +80,7 @@ class Jobs:
                 "SELECT record FROM runs WHERE project_id=? ORDER BY rowid DESC", (pid,)).scalars()]
 
     def submit(self, pid, key, request):
+        request = deepcopy(request)
         fingerprint = digest(request)
         with self.transaction(pid) as db:
             raw = db.exec_driver_sql("SELECT record FROM runs WHERE project_id=? AND idem=?",
@@ -66,7 +89,9 @@ class Jobs:
                 existing = json.loads(raw)
                 if existing["run"]["request_sha256"] != fingerprint:
                     raise ProjectError("IDEMPOTENCY_CONFLICT")
+                self._writable(existing)
                 return existing, False
+            self._check(request)
             run = dict(contract="run", contract_version="1.0", run_id=uid("run"),
                        project_id=pid, idempotency_key=key, request=request,
                        request_sha256=fingerprint, budget=None, attempts=[],
@@ -102,6 +127,7 @@ class Jobs:
     def retry(self, pid, rid, expected):
         with self.transaction(pid) as db:
             item = self._get(db, pid, rid)
+            self._writable(item)
             run = item["run"]
             if (run["status"] != "failed" or len(run["attempts"]) != expected
                     or not run["attempts"][-1]["error"]["retryable"]):
@@ -112,6 +138,7 @@ class Jobs:
     def receive(self, pid, rid, number, receipt, *, error=None, png=None, settings=()):
         with self.transaction(pid) as db:
             item = self._get(db, pid, rid)
+            self._writable(item)
             run = item["run"]
             attempts = run["attempts"]
             if not 1 <= number <= len(attempts):

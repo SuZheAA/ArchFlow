@@ -11,6 +11,14 @@ from packages.A.R16c.archive import Archive, MIGRATIONS as FILES
 from packages.A.R16e.jobs import Jobs, failure, MIGRATIONS
 
 
+def simulation(ws):
+    records = json.loads((Path(__file__).resolve().parents[3] /
+                          "contracts/v1/examples/valid.json").read_text("utf8"))["records"]
+    cap = next(r for r in records if r["contract"] == "capability" and r["mode"] == "simulated")
+    cap.update(capability_id="cap_localtest01", tasks=["text_to_image"])
+    return Jobs(ws, simulated=[cap])
+
+
 @pytest.fixture
 def jobs(tmp_path):
     store = Projects(tmp_path)
@@ -25,7 +33,7 @@ def jobs(tmp_path):
                    if x["contract"] == "run")["request"]
     request.update(task="text_to_image", source_view_id=None, input_asset_id=None,
                    capability_id="cap_localtest01", brief=None, settings=[])
-    return Jobs(ws), ws.create("一")["project_id"], request
+    return simulation(ws), ws.create("一")["project_id"], request
 
 
 def picture():
@@ -65,7 +73,7 @@ def test_late(jobs):
     for _ in range(2):
         j.receive(p, rid, 2, "ok", png=picture())
     other = j.ws.create("二")["project_id"]
-    j = Jobs(Projects(j.ws.store.root).for_owner("local"))
+    j = simulation(Projects(j.ws.store.root).for_owner("local"))
     item = j.read(p, rid)
     assert item["result"] == winner["result"]
     run = item["run"]
@@ -134,3 +142,53 @@ def test_simulation_and_archive(jobs):
         j.submit(p, "new", q)
     with pytest.raises(ProjectError, match="PROJECT_ARCHIVED"):
         j.receive(p, rid, 1, "late", png=picture())
+
+
+def test_only_bound_simulations(jobs):
+    j, p, q = jobs
+    records = json.loads((Path(__file__).resolve().parents[3] /
+                          "contracts/v1/examples/valid.json").read_text("utf8"))["records"]
+    profiles = [r for r in records if r["contract"] == "capability"]
+    cap = dict(profiles[0], capability_id=q["capability_id"], tasks=[q["task"]])
+    for invalid in ([cap, cap], [profiles[1]], [profiles[2]], [dict(cap, billing="metered")],
+                    [dict(cap, data_egress="external")], [dict(cap, provider="other")]):
+        with pytest.raises(ProjectError, match="FIELD_UNSUPPORTED"):
+            Jobs(j.ws, simulated=invalid)
+    unknown = Jobs(j.ws)
+    with pytest.raises(ProjectError, match="FIELD_UNSUPPORTED"):
+        unknown.submit(p, "unknown", q)
+    for req in [dict(q, task="image_to_image"), dict(q, capability_id="cap_sdxldraft01"),
+                dict(q, capability_id=profiles[1]["capability_id"])]:
+        with pytest.raises(ProjectError, match="FIELD_UNSUPPORTED"):
+            j.submit(p, "unknown", req)
+    assert not j.list(p)
+    registered = Jobs(j.ws, simulated=[cap])
+    cap["tasks"].clear()
+    first = registered.submit(p, "local", q)[0]
+    rid = first["run"]["run_id"]
+    assert unknown.read(p, rid) == first
+    for fn in (lambda: unknown.submit(p, "local", q),
+               lambda: unknown.receive(p, rid, 1, "no", png=picture())):
+        with pytest.raises(ProjectError, match="FIELD_UNSUPPORTED"):
+            fn()
+    assert unknown.read(p, rid) == first
+    failed = j.receive(p, rid, 1, "ok", error=failure())
+    with pytest.raises(ProjectError, match="FIELD_UNSUPPORTED"):
+        unknown.retry(p, rid, 1)
+    assert unknown.read(p, rid) == failed
+    assert len(j.retry(p, rid, 1)["run"]["attempts"]) == 2
+
+
+def test_foreign_mode_is_not_writable(jobs):
+    j, p, q = jobs
+    item = j.submit(p, "local", q)[0]
+    rid = item["run"]["run_id"]
+    item["mode"] = "live"
+    with j.transaction(p) as db:
+        db.exec_driver_sql("UPDATE runs SET record=? WHERE project_id=? AND run_id=?",
+                           (json.dumps(item), p, rid))
+    for fn in (lambda: j.submit(p, "local", q), lambda: j.receive(p, rid, 1, "x", error=failure()),
+               lambda: j.retry(p, rid, 1)):
+        with pytest.raises(ProjectError, match="STATE_INCONSISTENT"):
+            fn()
+    assert j.read(p, rid) == item

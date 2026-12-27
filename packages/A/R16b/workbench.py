@@ -73,8 +73,8 @@ def create(root):
     files = archive.Archive(ws)
     archive.install(app, files)
     preview.install(app, files)
-    ledger = jobs.Jobs(ws)
     caps = [adapters.profile(c) for c in (adapters.LINE, adapters.BLOCK)]
+    ledger = jobs.Jobs(ws, simulated=caps)
     book = templates.Templates(ws, caps)
     presets = Configurations(files, book)
     serial = Lock()
@@ -210,7 +210,7 @@ def create(root):
                 return item
 
         with serial:
-            return Pending(ws).receive(pid, rid, body.expected, token_hex(12),
+            return Pending(ws, simulated=caps).receive(pid, rid, body.expected, token_hex(12),
                                        error=jobs.failure("INTERRUPTED", "已确认本机模拟中断"))
 
     app.include_router(api)

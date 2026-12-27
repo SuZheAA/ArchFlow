@@ -14,6 +14,10 @@ from packages.A.R16g.test_templates import FIELDS
 pytestmark = pytest.mark.anyio
 
 
+def simulation(ws):
+    return Jobs(ws, simulated=[adapters.profile(cid) for cid in (adapters.LINE, adapters.BLOCK)])
+
+
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
@@ -60,7 +64,7 @@ async def test_retry_requires_original_prompt(desk, monkeypatch):
 
 async def test_recover_before_archive(desk, tmp_path):
     client, root, body, project = desk
-    ledger = Jobs(Projects(tmp_path).for_owner("local"))
+    ledger = simulation(Projects(tmp_path).for_owner("local"))
     prior = (await client.post(root + "/jobs", json=body)).json()["run"]
     pending, _ = ledger.submit(project["project_id"], "lost", prior["request"])
     path = root + "/jobs/" + pending["run"]["run_id"] + "/recover"
@@ -203,7 +207,7 @@ async def test_direct_archive_serializes_with_job_creation(desk, tmp_path):
     pid = project["project_id"]
     sibling = ws.create("可归档")
     prior = (await client.post(root + "/jobs", json=body)).json()["run"]
-    pending, _ = Jobs(ws).submit(pid, "pending-direct", prior["request"])
+    pending, _ = simulation(ws).submit(pid, "pending-direct", prior["request"])
     with pytest.raises(ProjectError, match="PROJECT_HAS_RUNNING_JOB"):
         ws.update(pid, expected=project["updated_at"], archive=True)
     assert ws.open(pid)["updated_at"] == project["updated_at"]
@@ -217,7 +221,7 @@ async def test_direct_archive_serializes_with_job_creation(desk, tmp_path):
 
 async def test_recover_once_across_two_workbenches(desk, tmp_path, monkeypatch):
     client, root, body, project = desk
-    ledger = Jobs(Projects(tmp_path).for_owner("local"))
+    ledger = simulation(Projects(tmp_path).for_owner("local"))
     pid = project["project_id"]
     prior = (await client.post(root + "/jobs", json=body)).json()["run"]
     pending, _ = ledger.submit(pid, "restart", prior["request"])
