@@ -1,4 +1,5 @@
 import { preview } from "vite";
+import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
@@ -72,7 +73,24 @@ async function test(first) {
   await page.getByRole("alert").waitFor();
   assert((await page.getByRole("alert").innerText()).includes("8787"));
   assert.equal(await page.getByTestId("request").count(), 0);
+  assert((await page.getByRole("status").innerText()).includes("连接失败"));
+  assert((await page.getByRole("alert").innerText()).includes("无法连接本机接口"));
   await capture("offline");
+  // 让实际代理转发后端 500。即使上游附带同名标记，也不能误报断线。
+  const fixture = createServer((_, response) => {
+    response.writeHead(500, { "X-ArchFlow-Proxy": "refused" });
+    response.end();
+  });
+  fixture.listen(8787, "127.0.0.1");
+  await once(fixture, "listening");
+  try {
+    await page.getByRole("button").click();
+    await page.getByRole("alert").getByText(/HTTP 500/).waitFor();
+    assert((await page.getByRole("status").innerText()).includes("响应异常"));
+    assert((await page.getByRole("alert").innerText()).includes("接口未返回有效状态"));
+  } finally {
+    await new Promise(resolve => fixture.close(resolve));
+  }
   const next = await start();
   assert.notEqual(first.instance, next.instance);
   await page.setViewportSize({ width: 375, height: 812 });
@@ -88,7 +106,7 @@ async function test(first) {
   await page.getByText(/HTTP 503/).first().waitFor();
   assert((await page.getByRole("status").innerText()).includes("响应异常"));
   await page.getByText("运行详情与检查记录").click();
-  assert.equal(await page.locator("ol li").count(), 6);
+  assert.equal(await page.locator("ol li").count(), 7);
   console.log("PASS", browser.version(), "日志、HTTP、界面一致，重查、断线、恢复、窄屏、异常响应通过");
 }
 
