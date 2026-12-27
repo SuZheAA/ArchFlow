@@ -27,6 +27,8 @@ try {
       return sum;
     }));
     await ready();
+    assert((await $('#recipe').textContent()).includes('无控制'));
+    assert((await $('#recipe').textContent()).includes('20 / 12'));
     const initial=await $('#version').textContent();
     const keys=new Set([initial]);
     assert(await $('#opacity').isDisabled());
@@ -65,12 +67,18 @@ try {
     const original=await pixels();
     assert.equal(await $('#reference option').count(),6);
     assert.equal(await $('#reference option[value="5"]').count(),0);
-    await compare('4');
+    await $('#reference').focus();
+    await page.keyboard.press('End');
+    await ready();
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'reference');
     assert.equal(await $('#leftVersion').textContent(),versions[4]);
     assert.equal(await $('#leftDigest').textContent(),await $('#digest').textContent());
     assert((await $('#difference').textContent()).startsWith('0 / '));
     assert.deepEqual(await pixels(),[original[1],original[1]]);
     await compare('2');
+    assert((await $('#leftRecipe').textContent()).includes('controlnet-canny-sdxl-1.0@'));
+    assert((await $('#recipe').textContent()).includes('controlnet-depth-sdxl-1.0@'));
+    assert.equal(await $('#leftRecipe dd').count(),7);
     const summary=await $('#difference').textContent();
     assert(summary.startsWith('262143 / '));
     assert.equal(await $('#leftVersion').textContent(),versions[2]);
@@ -80,20 +88,25 @@ try {
     await $('#near').click();
     assert.equal(await $('#difference').textContent(),summary);
     await $('#near').click();
-    for(const kind of ['version','sha256','seed','source','result','expiry','denied']) {
+    for(const kind of ['version','sha256','seed','source','result','expiry','denied','prompt_version','branch','strength','revision','weight']) {
       await page.route('**/api/paired/frame?version='+versions[2],async r=>{
         if(kind==='denied') return r.fulfill({status:409,body:''});
         const res=await r.fetch();
         const data=await res.json();
         if(kind==='expiry') data.valid_seconds=1;
         else if(kind==='seed') data.seed++;
+        else if(kind==='prompt_version') data.recipe.prompt_version='1'.repeat(64);
+        else if(kind==='branch') data.recipe.control.model=data.recipe.control.model.replace('canny','depth');
+        else if(kind==='strength') data.recipe.strength=0.5;
+        else if(kind==='weight') data.recipe.control.scale=0.5;
+        else if(kind==='revision') data.recipe.base+='x';
         else data[kind]='AA==';
         return r.fulfill({response:res,json:data});
       },{times:1});
       await $('#retry').click();
       await failed();
       assert.deepEqual(await pixels(),[0,0]);
-      for(const id of ['version','leftVersion','leftDigest','difference','leftNumbers']) {
+      for(const id of ['version','leftVersion','leftDigest','difference','leftNumbers','recipe','leftRecipe']) {
         assert.equal(await $('#'+id).textContent(),'');
       }
       await $('#retry').click();
@@ -109,8 +122,10 @@ try {
     assert.equal(await $('#leftVersion').textContent(),versions[4]);
     assert(await $('#opacity').isDisabled());
     assert(await $('#pinPanel').isHidden());
-    await $('#slot').selectOption('5');
+    await $('#slot').focus();
+    await page.keyboard.press('End');
     await ready();
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'slot');
     assert.equal(await $('#reference').inputValue(),'input');
     assert.deepEqual(await pixels(),original);
     await page.route('**/api/paired/frame?*',async r=>{
@@ -160,7 +175,7 @@ try {
       await ready();
     }
     assert.deepEqual(errors,[]);
-    console.log('PASS',width,'six versions, paired outputs, left failures, depth pins, overlays, zoom, failed reads, expiry, retry, no writes');
+    console.log('PASS',width,'six versions, paired outputs, recipe checks, left failures, depth pins, overlays, zoom, failed reads, expiry, retry, no writes');
     await page.close();
   }
 } catch(e) {
