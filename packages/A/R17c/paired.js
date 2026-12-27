@@ -27,6 +27,8 @@ function erase(message,failed=false) {
   for(const id of ['version','digest','numbers','kind','value']) el(id).textContent='';
   for(const id of ['leftCaption','rightCaption','leftVersion','leftDigest','leftNumbers','difference']) el(id).textContent='';
   el('leftInfo').hidden=true;
+  el('recipe').replaceChildren();
+  el('leftRecipe').replaceChildren();
   opacity.value='0';
   pins=null;
   selected=-1;
@@ -123,12 +125,50 @@ function choices() {
     if(i!==current) reference.add(new Option(label(row),String(i)));
   });
 }
+function validateRecipe(item) {
+  const r=item.recipe;
+  const model=(value,name)=>typeof value==='string' && value.startsWith(name+'@') &&
+    /^[0-9a-f]{40}$/.test(value.slice(name.length+1));
+  if(!model(r.base,'stabilityai/stable-diffusion-xl-base-1.0') || !hash(r.prompt_version) ||
+     !Number.isInteger(r.planned_steps) || !Number.isInteger(item.steps) ||
+     item.steps<1 || item.steps>r.planned_steps || !Number.isFinite(r.guidance) ||
+     !Number.isFinite(r.strength) || r.strength<=0 || r.strength>1 ||
+     r.scheduler!=='EulerDiscreteScheduler') throw Error('settings');
+  const c=r.control;
+  if(item.arm==='N') {
+    if(c!==null) throw Error('unexpected control');
+  } else {
+    const mode=item.arm==='C'?'canny':'depth';
+    if(!model(c.model,'diffusers/controlnet-'+mode+'-sdxl-1.0') ||
+       ![c.scale,c.start,c.end].every(Number.isFinite) || c.scale<0 ||
+       c.start<0 || c.start>=c.end || c.end>1) throw Error('control');
+  }
+}
+function showRecipe(id,item) {
+  const r=item.recipe, c=r.control;
+  const fields=[
+    ['含提示的原配置 SHA-256',r.prompt_version],
+    ['底模与修订',r.base],
+    ['调度器',r.scheduler],
+    ['设置步数 / 有效步数',r.planned_steps+' / '+item.steps],
+    ['重绘强度 / 引导系数',r.strength+' / '+r.guidance],
+    ['条件模型与修订',c?c.model:'无控制']
+  ];
+  if(c) fields.push(['控制权重 / 起止比例',c.scale+' / '+c.start+' 至 '+c.end]);
+  for(const [name,value] of fields) {
+    const term=document.createElement('dt'), description=document.createElement('dd');
+    term.textContent=name;
+    description.textContent=value;
+    el(id).append(term,description);
+  }
+}
 async function frame(row) {
   const item=await api('frame?version='+row.version);
   if(item.version!==row.version || item.sha256!==row.output_sha256 ||
      item.arm!==row.arm || item.repeat!==row.repeat || (item.layer===null)!==(row.arm==='N') ||
      !Number.isInteger(item.valid_seconds) || item.valid_seconds<1 || item.valid_seconds>900 ||
      ![item.seed,item.steps,item.seconds,item.allocated_mib].every(Number.isFinite)) throw Error('pair');
+  validateRecipe(item);
   return item;
 }
 async function decode(raw, owned) {
@@ -164,6 +204,7 @@ async function show(reload=false) {
   erase('正在重新核对六次调用与文件…');
   const turn=generation;
   const decoded=[];
+  const focused=document.activeElement;
   lock(true);
   try {
     if(reload || !versions.length) {
@@ -189,6 +230,11 @@ async function show(reload=false) {
     if(left) {
       if(!item.source || typeof item.source!=='string' || item.source.length>3000000 ||
          left.source!==item.source || left.seed!==item.seed || left.steps!==item.steps) throw Error('batch');
+      const common=['base','prompt_version','planned_steps','scheduler','guidance','strength'];
+      const a=left.recipe.control, b=item.recipe.control;
+      if(common.some(k=>left.recipe[k]!==item.recipe[k]) ||
+         (a && b && (['scale','start','end'].some(k=>a[k]!==b[k]) ||
+                     (left.arm===item.arm && a.model!==b.model)))) throw Error('different settings');
       if(left.sha256===item.sha256 && left.result!==item.result) throw Error('duplicate output');
       await decode(item.source,decoded);
       decoded.pop().close();
@@ -213,12 +259,14 @@ async function show(reload=false) {
     el('version').textContent=item.version;
     el('digest').textContent=item.sha256;
     el('numbers').textContent=numbers(item);
+    showRecipe('recipe',item);
     el('rightCaption').textContent='当前输出 · '+label(item);
     el('leftCaption').textContent=left?'对照输出 · '+label(left):'原输入';
     if(left) {
       el('leftVersion').textContent=left.version;
       el('leftDigest').textContent=left.sha256;
       el('leftNumbers').textContent=numbers(left);
+      showRecipe('leftRecipe',left);
       el('difference').textContent=changed+' / 262144 个像素的 RGB 不同。按两份输出原尺寸计算，忽略叠层与标记。';
       el('leftInfo').hidden=false;
     }
@@ -230,7 +278,13 @@ async function show(reload=false) {
     if(turn===generation) erase('无法核对，请检查原副本、授权和本机地址，修复后重新读取。',true);
   } finally {
     decoded.forEach(x=>x.close());
-    if(turn===generation || (turn+1===generation && !images.length)) lock(false);
+    if(turn===generation || (turn+1===generation && !images.length)) {
+      lock(false);
+      if(turn===generation && (focused===slot || focused===reference) &&
+         document.activeElement===document.body && document.hasFocus()) {
+        focused.focus({preventScroll:true});
+      }
+    }
   }
 }
 function findVersion() {

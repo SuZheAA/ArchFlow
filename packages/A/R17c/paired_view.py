@@ -32,6 +32,27 @@ def _depth_pins(item):
     return [dict(x=x, y=y, gray=value) for y, x, value, _ in meta["depth_pins"]]
 
 
+def _recipe(item):
+    # reopen 已核对全部文件与运行记录。按 GPU/run.py 的 N/C/D 分支只列本次使用的仓库。
+    settings = item["settings"]
+    arm = item["arm"]
+
+    def identity(repo):
+        revision, = {r["revision"] for r in item["models"] if r["repo"] == repo}
+        return repo + "@" + revision
+
+    base = identity("stabilityai/stable-diffusion-xl-base-1.0")
+    control = None
+    if arm != "N":
+        mode = {"C": "canny", "D": "depth"}[arm]
+        params = settings["control"]
+        control = dict(model=identity(f"diffusers/controlnet-{mode}-sdxl-1.0"),
+                       scale=params["scale"], start=params["start"], end=params["end"])
+    return dict(base=base, control=control, prompt_version=item["prompt_version"],
+                planned_steps=settings["steps"], scheduler=settings["scheduler"],
+                guidance=settings["guidance"], strength=settings["strength"])
+
+
 def _frame(item):
     with Image.open(BytesIO(item["output"]), formats=["PNG"]) as im:
         output = Image.frombytes("RGB", im.size, im.tobytes())
@@ -57,7 +78,7 @@ def _frame(item):
     remaining = int((end - datetime.now(timezone.utc)).total_seconds())
     if remaining < 1:
         raise ProjectError("AUTH_DENIED")
-    return dict(frame, valid_seconds=min(remaining, 900))
+    return dict(frame, recipe=_recipe(item), valid_seconds=min(remaining, 900))
 
 
 def viewer(root, inventory, pin, batch, port, token):

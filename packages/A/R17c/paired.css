@@ -36,3 +36,7 @@ footer{margin-top:28px;border-top:1px solid #c3d2cb;padding-top:12px;font-size:1
 h2{font-size:18px;margin:0}
 #difference:not(:empty){background:#e5ecf3;padding:10px;color:#1a3654;border-radius:6px}
 #difference:empty{display:none}
+
+.records dl{border-left:3px solid #b9cdc7;padding:2px 14px;background:#fff}
+.records dt{font-size:14px;color:#42615c;margin-top:10px}
+.records dd{margin:2px 0 12px;overflow-wrap:anywhere;user-select:all}

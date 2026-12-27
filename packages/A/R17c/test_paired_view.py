@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from packages.A.GPU import analysis as qa, weights
 from packages.A.GPU.restore_check import manifest
 from packages.A.R17b.test_studio import AUTH, client
 from packages.A.R17c.paired import reopen
@@ -41,7 +42,18 @@ def test_bound_and_read_only(archive):
                 assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
                 item = response.json()
                 assert set(item) == {"version", "arm", "repeat", "sha256", "source", "result", "layer",
-                                     "seed", "steps", "seconds", "allocated_mib", "valid_seconds", "pins"}
+                                     "seed", "steps", "seconds", "allocated_mib", "valid_seconds", "pins", "recipe"}
+                recipe = item["recipe"]
+                config = qa.config(qa.HERE / "technical.json")
+                ids = {r["repo"]: r["repo"] + "@" + r["revision"] for r in weights.files()}
+                mode = {"C": "canny", "D": "depth"}.get(row["arm"])
+                branch = dict(model=ids["diffusers/controlnet-" + mode + "-sdxl-1.0"],
+                              **config["control"]) if mode else None
+                assert recipe == dict(base=ids["stabilityai/stable-diffusion-xl-base-1.0"],
+                                      prompt_version=qa.CONFIG_SHA, control=branch,
+                                      planned_steps=20, scheduler="EulerDiscreteScheduler",
+                                      strength=0.6, guidance=5)
+                assert item["steps"] == 12
                 if row["arm"] == "D":
                     near, far = item["pins"]
                     assert near["gray"] == 255 and far == dict(x=180, y=150, gray=99)
