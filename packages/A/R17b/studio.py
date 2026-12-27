@@ -98,10 +98,8 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_par
                                  req["source_view_id"], body.seed)
             item, created = flow.submit(pid, key, "studio-" + key)
             rid = item["run"]["run_id"]
-            if created:
-                flow.execute(pid, key, rid, 1)
             panel = Preview(flow, pid, key, rid)
-            state = panel.read()
+            state = panel.execute(1) if created else panel.read()
             slot = next((i for i, p in enumerate(panels) if isinstance(p, Preview) and p.rid == rid),
                         len(panels))
             if slot == len(panels):

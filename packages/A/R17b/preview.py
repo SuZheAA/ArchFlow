@@ -91,13 +91,28 @@ class Preview:
                                    error=a["error"]["code"] if a["error"] else None,
                                    late=len(a["late_receipt_ids"])) for a in attempts])
 
+    def execute(self, number):
+        """仅当同次失败已入账且当前授权和来源仍可验证，才返回可见状态。"""
+        try:
+            self.flow.execute(self.pid, self.key, self.rid, number)
+        except ProjectError as exc:
+            if str(exc) not in {"SOURCE_MISMATCH", "REF_MISSING", "VERSION_STALE", "DIGEST_MISMATCH"}:
+                raise
+            state = self.read()
+            last = state["attempts"][-1]
+            if (state["archived"] or state["stale"] or state["retryable"]
+                    or last["number"] != number or last["status"] != "failed"
+                    or last["error"] != str(exc)):
+                raise
+            return state
+        return self.read()
+
     def retry(self, expected):
         state = self.read(expected)
         if not state["retryable"]:
             raise ProjectError("STATE_INCONSISTENT")
         self.flow.retry(self.pid, self.key, self.rid, expected)
-        self.flow.execute(self.pid, self.key, self.rid, expected + 1)
-        return self.read()
+        return self.execute(expected + 1)
 
 
 def application(previews, port, token):

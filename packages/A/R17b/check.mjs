@@ -21,6 +21,8 @@ try {
     const $=s=>page.locator(s);
     await $('#original img').waitFor();
     if (width===1280) {
+      await $('#guidance').waitFor();
+      assert.match(await $('#guidance').textContent(),/手动重试/);
       await $('#retry').click();
       await $('#output img').waitFor();
     }
@@ -29,6 +31,19 @@ try {
     await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('TIMEOUT'));
     assert.equal(await $('#output img').isVisible(),false);
     assert.equal(await $('#retry').isVisible(),false);
+    assert.match(await $('#guidance').textContent(),/历史尝试/);
+    await $('#slot').selectOption('2');
+    await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('SOURCE_MISMATCH'));
+    assert.match(await $('#guidance').textContent(),/不可重试.*宿主视图.*修正后的配置/);
+    assert(!(await page.locator('body').textContent()).includes('fixture-detail'));
+    assert(await $('#retry').isHidden() && await $('#output img').isHidden());
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await $('#slot').selectOption('0');
+    await $('#output img').waitFor();
+    assert(await $('#guidance').isHidden());
+    assert.equal(await $('#guidance').textContent(),'');
+    await $('#attempt').selectOption('1');
+    await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('TIMEOUT'));
     await $('#attempt').selectOption('2');
     await $('#output img').waitFor();
     assert.match(await $('#detail').textContent(),/SketchUp/);
@@ -69,7 +84,7 @@ try {
     assert.equal(await $('#model i').count(),0);
     assert.equal(await $('#settings').textContent(),'种子 0');
     await page.waitForFunction(()=>document.querySelector('#slot option').textContent.includes('aaaaaaaa'));
-    assert.deepEqual(await $('#slot option').allTextContents(),['任务 1 · aaaaaaaa','任务 2 · ffffffff']);
+    assert.deepEqual(await $('#slot option').allTextContents(),['任务 1 · aaaaaaaa','任务 2 · ffffffff','任务 3']);
     assert.equal(await $('#slot').inputValue(),'1');
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await $('#slot').selectOption('0');
@@ -92,7 +107,7 @@ try {
     await $('#slot').selectOption('1');
     await $('#snapshot').waitFor();
     assert.equal(await $('#slot option').first().textContent(),'任务 1');
-    assert.equal(await $('#slot option').last().textContent(),'任务 2 · ffffffff');
+    assert.equal(await $('#slot option').nth(1).textContent(),'任务 2 · ffffffff');
     // Delay a previously authorized sibling until after the next refresh fails.
     await page.unroute(first);
     await page.evaluate(()=>{
@@ -114,10 +129,10 @@ try {
     await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('未能验证'));
     assert(await $('#snapshot').isHidden());
     await page.evaluate(()=>window.finishOld());
-    assert.deepEqual(await $('#slot option').allTextContents(),['任务 1','任务 2']);
+    assert.deepEqual(await $('#slot option').allTextContents(),['任务 1','任务 2','任务 3']);
     for (const id of ['version','brief','model','settings','choice','recorded']) assert.equal(await $('#'+id).textContent(),'');
     assert.deepEqual(errors,[]);
-    console.log('PASS',width,'attempts, history, selection, independent zoom');
+    console.log('PASS',width,'attempts, permanent failure, history, selection, independent zoom');
     await page.close();
   }
 } finally {await browser.close()}

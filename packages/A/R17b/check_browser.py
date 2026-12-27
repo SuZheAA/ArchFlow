@@ -1,4 +1,4 @@
-"""在临时库内生成一组成功和一组可重试任务，退出时关闭本地服务。"""
+"""在临时库内生成成功、可重试和不可重试任务，退出时关闭本地服务。"""
 from pathlib import Path
 import os
 import secrets
@@ -21,12 +21,17 @@ def check(root):
     item, _ = flow.submit(pid, key, "second")
     rid = item["run"]["run_id"]
     flow.execute(pid, key, rid, 1)
+    blocked, _ = flow.submit(pid, key, "third")
+    failed_id = blocked["run"]["run_id"]
+    flow._bound(pid, key).receive(pid, failed_id, 1, "blocked", error=dict(
+        code="SOURCE_MISMATCH", message="fixture-detail", field=None, stage="inference", retryable=False))
+    panels = [failed, Preview(flow, pid, key, rid), Preview(flow, pid, key, failed_id)]
     try:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
             token = secrets.token_urlsafe(32)
-            app = application([failed, Preview(flow, pid, key, rid)], port, token)
+            app = application(panels, port, token)
             server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="error"))
             worker = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
             worker.start()
