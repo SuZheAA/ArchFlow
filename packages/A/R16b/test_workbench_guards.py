@@ -73,6 +73,16 @@ async def test_recover_before_archive(desk, tmp_path):
     assert error["code"] == "INTERRUPTED" and error["retryable"] is True
     assert ledger.read(project["project_id"], run["run_id"])["run"] == run
     assert (await client.post(path, json={"expected": 1})).status_code == 409
+    # 上次中断确认迟到，不能把正在运行的第二次尝试结算掉或写入迟到回执。
+    pid, rid = project["project_id"], run["run_id"]
+    ledger.retry(pid, rid, 1)
+    before = ledger.read(pid, rid)
+    assert before["run"]["status"] == "running" and len(before["run"]["attempts"]) == 2
+    assert (await client.post(path, json={"expected": 1})).status_code == 409
+    assert ledger.read(pid, rid) == before
+    confirmed = await client.post(path, json={"expected": 2})
+    assert confirmed.status_code == 200
+    assert confirmed.json()["run"]["attempts"][1]["error"]["code"] == "INTERRUPTED"
     assert (await client.patch(root, json=archive)).status_code == 200
 
 
