@@ -42,3 +42,11 @@ summary{cursor:pointer}
  .layout{grid-template-columns:minmax(0,1fr)}
  figure div{height:34vh}
 }
+
+#lengthPanel{margin:16px 0;background:#fff;border:1px solid #d2dbd7;border-radius:10px}
+#lengthPanel>summary{font-weight:600}
+#lengthTable{border-collapse:collapse;width:100%;max-width:640px;font-variant-numeric:tabular-nums}
+#lengthTable caption{text-align:left;margin:8px 0;color:#405952}
+#lengthTable th,#lengthTable td{padding:6px 4px;text-align:right;border-bottom:1px solid #d2dbd7}
+#lengthTable th:first-child{text-align:left}
+#lengthTable .excess{color:#9c321c;background:#fff3e8;font-weight:600}
