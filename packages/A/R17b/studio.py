@@ -26,11 +26,16 @@ class Submit(BaseModel):
     confirmed: bool
 
 
-def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_parents=()):
+def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_parents=(),
+           also_configurations=()):
     """keys 只能由本机操作者指定。客户端不能增加素材、模板或适配器。"""
-    sources = tuple(keys)
-    if not sources or not token:
+    primary, alternatives = tuple(keys), tuple(also_configurations)
+    if not primary or not token:
         raise ProjectError("APPROVAL_MISSING")
+    sources = primary + tuple(key for _, key in alternatives)
+    if alternatives:
+        from .studio_templates import catalog
+        catalog(flow, pid, primary, sources, alternatives)
     panels = []
     app = application(panels, port, token)
     serial = Lock()
@@ -63,7 +68,9 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_par
         return req, config["reference"]
 
     @app.get("/api/studio/sources")
-    def count():
+    def count(menu: bool = False):
+        if menu and alternatives:
+            return catalog(flow, pid, primary, sources, alternatives)
         return len(sources)
 
     @app.get("/api/studio/source")
@@ -144,11 +151,16 @@ def main():
     cli.add_argument("records", nargs="+")
     cli.add_argument("--port", type=int, default=8731)
     cli.add_argument("--allow-simulated-write", action="store_true", required=True)
+    cli.add_argument("--also-configuration", nargs=2, action="append", default=[],
+                     metavar=("RECORD", "CONFIGURATION"),
+                     help="为所选记录开放同一模板的其他已存版本，须同视图同种子，可重复")
     cli.add_argument("--allow-version-save", action="store_true",
                      help="仅在已准备好 R08a 的隔离库启用版本保存，不迁移数据库")
     cli.add_argument("--resume-parent", nargs=2, action="append", default=[], metavar=("RECORD", "VERSION"),
                      help="为已选任务指定完整的历史父版号，可重复，不自动选中")
     args = cli.parse_args()
+    if any(name not in args.records for name, _ in args.also_configuration):
+        cli.error("补充配置须绑定已选择的任务文件")
     if args.resume_parent and (not args.allow_version_save or
                                any(name not in args.records for name, _ in args.resume_parent)):
         cli.error("恢复父版须启用版本保存并指定已选任务文件")
@@ -180,8 +192,9 @@ def main():
         token = token_urlsafe(32)
         selected = dict(zip(args.records, keys))
         parents = [(selected[name], version) for name, version in args.resume_parent]
+        also = [(selected[name], key) for name, key in args.also_configuration]
         app = studio(flow, pid, keys, args.port, token, allow_version_save=args.allow_version_save,
-                     resume_parents=parents)
+                     resume_parents=parents, also_configurations=also)
     except (ProjectError, SQLAlchemyError, sqlite3.DatabaseError, OSError, ValueError, TypeError, KeyError, AttributeError):
         cli.error("读取失败，请核对项目、记录、授权和所需的库版本")
     import uvicorn

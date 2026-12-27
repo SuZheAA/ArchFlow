@@ -228,11 +228,25 @@ async function refresh() {
   note.textContent='正在核对原图和配置…';
   try {
     if(!source.options.length) {
-      const n=await (await api('sources')).json();
-      for(let i=0;i<n;i++) source.add(new Option('视图 '+(i+1),String(i)));
+      const menu=await (await api('sources?menu=true')).json();
+      if(Array.isArray(menu)) {
+        for(const item of menu) {
+          const label='视图 '+(item.view+1)+' · 提示 v'+item.version;
+          const option=new Option(label,String(item.index));
+          option.dataset.configuration=item.configuration;
+          option.dataset.version=String(item.version);
+          source.add(option);
+        }
+      } else {
+        for(let i=0;i<menu;i++) source.add(new Option('视图 '+(i+1),String(i)));
+      }
     }
     const query='?index='+source.value;
     const data=await (await api('source'+query)).json();
+    const option=source.selectedOptions[0].dataset;
+    if(option.configuration!==undefined &&
+        (data.configuration!==option.configuration || String(data.version)!==option.version))
+      throw Error('configuration');
     const blob=await (await api('image'+query)).blob();
     if(await checksum(blob)!==data.sha256)
       throw Error('digest');
