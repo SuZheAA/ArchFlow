@@ -99,6 +99,16 @@ async def test_web(vault):
         url = "/api/projects/" + p + "/assets"
         assert (await client.post(url, content=picture())).status_code == 403
         h = {"x-local-use": "allowed", "x-filename": "self.png", "x-rights-ref": "own", "x-source": "test"}
+        # 其他授权元数据完整，只缺少或拒绝本机使用，不能落盘。
+        for value in (None, "denied"):
+            headers = dict(h)
+            if value is None:
+                del headers["x-local-use"]
+            else:
+                headers["x-local-use"] = value
+            denied = await client.post(url, content=picture(), headers=headers)
+            assert denied.status_code == 403 and denied.json()["detail"] == "AUTH_DENIED"
+            assert not a.list(p) and not any(a.ws.scope(p, "files").iterdir())
         a.limit = 2
         assert (await client.post(url, content=picture(), headers=h)).json()["detail"] == "IMAGE_TOO_LARGE"
         a.limit = 2000
