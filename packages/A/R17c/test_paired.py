@@ -1,5 +1,6 @@
 """仅合成配对夹具，模拟已归档回执的字段，不接触宿主、模型或 GPU。"""
 import json
+import shutil
 
 import numpy as np
 from PIL import Image
@@ -20,9 +21,9 @@ def seal(root):
     return root, record, qa.sha(record.read_bytes()), "paired"
 
 
-@pytest.fixture
-def archive(tmp_path):
-    root = tmp_path / "restore"
+@pytest.fixture(scope="module")
+def exported(tmp_path_factory):
+    root = tmp_path_factory.mktemp("paired") / "restore"
     src = root / "inputs"
     src.mkdir(parents=True)
     target = root / "outputs" / "paired"
@@ -53,10 +54,19 @@ def archive(tmp_path):
         for row in synthetic():
             arm = row["arm"]
             path = target / (arm + "-" + row["run"] + ".png")
-            Image.new("RGB", (512, 512), (ord(arm), 0, 0)).save(path)
+            image = Image.new("RGB", (512, 512), (ord(arm), 0, 0))
+            image.putpixel((100, 100), (255, 255, 255))
+            image.save(path)
             row.update(common, output=qa.sha(path.read_bytes()), arm_name=qa.LABELS[arm])
             log.write(json.dumps(row).encode() + b"\n")
-    return root, target
+    qa.export(target, dict(input=rgb, canny=edge, depth=depth, mask=mask))
+    return root
+
+
+@pytest.fixture
+def archive(tmp_path, exported):
+    root = shutil.copytree(exported, tmp_path / "restore")
+    return root, root / "outputs" / "paired"
 
 
 def test_different_versions_for_same_pixels(archive):
@@ -161,4 +171,33 @@ def test_reject_changed_model_with_updated_references(archive):
     rows = [dict(json.loads(line), weights=_digest(changed)) for line in log.read_bytes().splitlines()]
     log.write_bytes(b"\n".join(json.dumps(r).encode() for r in rows))
     with pytest.raises(ValueError, match="model revision"):
+        reopen(*seal(root))
+
+
+@pytest.mark.parametrize("case", ["failure", "missing", "tail", "mismatch", "damaged", "solid"])
+def test_incomplete_exports_even_with_fresh_pin(archive, case):
+    root, folder = archive
+    metrics = folder / "metrics.json"
+    log = folder / "attempts.jsonl"
+    if case == "failure":
+        write(folder / "failure.json", {"stage": "export"})
+    elif case == "missing":
+        metrics.unlink()
+    elif case == "tail":
+        log.write_bytes(log.read_bytes().rstrip(b"\n"))
+    elif case == "mismatch":
+        report = json.loads(metrics.read_bytes())
+        report["records"][0]["output"] = "0" * 64
+        write(metrics, report)
+    elif case == "damaged":
+        counts = folder / "counts.json"
+        write(counts, dict(json.loads(counts.read_bytes()), damaged_tail=True))
+    else:
+        dest = folder / "D-warm.png"
+        Image.new("RGB", (512, 512), (100, 100, 100)).save(dest)
+        old = json.loads(log.read_bytes().splitlines()[-1])["output"].encode()
+        for path in (metrics, log):
+            left, _, right = path.read_bytes().rpartition(old)
+            path.write_bytes(left + qa.sha(dest.read_bytes()).encode() + right)
+    with pytest.raises(ValueError):
         reopen(*seal(root))
