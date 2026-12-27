@@ -4,7 +4,7 @@ const slot=el('slot'), panel=el('panel'), statusBox=el('status'), opacity=el('op
 const labels={N:'无控制',C:'边缘控制',D:'深度控制'};
 const label=row=>labels[row.arm]+' · '+(row.repeat==='cold'?'冷启动':'热运行');
 const reference=el('reference');
-let pins=null, selected=-1;
+let pins=null, selected=-1, activeRead=0;
 let versions=[], generation=0, images=[], timer, expires=0;
 const hash=s=>typeof s==='string' && /^[a-f0-9]{64}$/.test(s);
 
@@ -203,6 +203,7 @@ function difference(left,right) {
 async function show(reload=false) {
   erase('正在重新核对六次调用与文件…');
   const turn=generation;
+  activeRead=turn;
   const decoded=[];
   const focused=document.activeElement;
   lock(true);
@@ -278,9 +279,11 @@ async function show(reload=false) {
     if(turn===generation) erase('无法核对，请检查原副本、授权和本机地址，修复后重新读取。',true);
   } finally {
     decoded.forEach(x=>x.close());
-    if(turn===generation || (turn+1===generation && !images.length)) {
+    // 清空画面也会递增 generation，只有最后发起的读取可以解锁和恢复焦点。
+    if(activeRead===turn) {
+      activeRead=0;
       lock(false);
-      if(turn===generation && (focused===slot || focused===reference) &&
+      if([slot,reference,el('retry'),el('find'),el('key')].includes(focused) &&
          document.activeElement===document.body && document.hasFocus()) {
         focused.focus({preventScroll:true});
       }
@@ -317,5 +320,5 @@ for(const box of crops) box.onscroll=()=>{
   other.scrollTo(box.scrollLeft,box.scrollTop);
 };
 document.addEventListener('visibilitychange',timeout);
-window.addEventListener('pagehide',()=>{erase('请重新读取。');el('key').value='';lock(false);});
+window.addEventListener('pagehide',()=>{activeRead=0;erase('请重新读取。');el('key').value='';lock(false);});
 show(true);
