@@ -8,7 +8,11 @@ import pytest
 
 from packages.A.GPU import analysis as qa, restore_check, weights
 from packages.A.GPU.test_gpu import synthetic
+from packages.A.R17c import paired_scheduler as schedule
 from packages.A.R17c.paired import _digest, reopen
+
+_NAMES = ["final_sigmas_type", "rescale_betas_zero_snr", "sigma_max", "sigma_min",
+          "timestep_type", "use_beta_sigmas", "use_exponential_sigmas"]
 
 
 def write(path, obj):
@@ -50,6 +54,9 @@ def build(root):
         meta["files"][name] = qa.sha(path.read_bytes())
     write(src / "input.json", meta)
     models = [dict(m, sha256=m["sha256"] or qa.sha(b"fixture")) for m in weights.files()]
+    for model in models:
+        if model["path"] == "scheduler/scheduler_config.json":
+            model["sha256"] = schedule.CONFIG_SHA
     scripts = {"test": qa.sha(b"test")}
     common = dict(phase="paired", environment="fixture", config=qa.CONFIG_SHA, weights=_digest(models),
                   script=_digest(scripts), inputs=qa.sha((src / "input.json").read_bytes()))
@@ -59,6 +66,11 @@ def build(root):
     with (target / "attempts.jsonl").open("wb") as log:
         for row in synthetic():
             arm = row["arm"]
+            names = _NAMES
+            offset = "NCD".index(arm)
+            order = names[offset:] + names[:offset]
+            row.update(scheduler=schedule.NORMALIZED_SHA, scheduler_defaults=order,
+                       scheduler_raw=_digest(schedule.euler(order)))
             path = target / (arm + "-" + row["run"] + ".png")
             image = Image.new("RGB", (512, 512), (ord(arm), 0, 0))
             image.putpixel((100, 100), (255, 255, 255))
@@ -207,3 +219,53 @@ def test_incomplete_exports_even_with_fresh_pin(archive, case):
             path.write_bytes(left + qa.sha(dest.read_bytes()).encode() + right)
     with pytest.raises(ValueError):
         reopen(*seal(root))
+
+
+@pytest.mark.parametrize("fault", ["config", "normalized", "raw", "order", "defaults"])
+def test_reject_resealed_scheduler(archive, fault):
+    """连同导出、运行清单和新外层摘要一起改，仍不能换掉调度器。"""
+    root, folder = archive
+    log = folder / "attempts.jsonl"
+    rows = [json.loads(line) for line in log.read_bytes().splitlines()]
+    if fault == "config":
+        models = json.loads((folder / "models.json").read_bytes())
+        entry, = [m for m in models if m["path"] == "scheduler/scheduler_config.json"]
+        entry["sha256"] = "0" * 64
+        write(folder / "models.json", models)
+        run = json.loads((folder / "run.json").read_bytes())
+        run["weights"] = _digest(models)
+        write(folder / "run.json", run)
+        for row in rows:
+            row["weights"] = run["weights"]
+    elif fault == "normalized":
+        for row in rows:
+            row["scheduler"] = "0" * 64
+    elif fault == "raw":
+        for row in rows[:2]:
+            row["scheduler_raw"] = "1" * 64
+    elif fault == "order":
+        for row in rows:
+            row["scheduler_defaults"].reverse()
+    else:
+        for row in rows:
+            row["scheduler_defaults"].append("unexpected")
+    qa.validate(rows)  # 保持旧的配对一致性。这里专测与冻结配置的绑定。
+    log.write_bytes(b"".join(json.dumps(r).encode() + b"\n" for r in rows))
+    metrics = json.loads((folder / "metrics.json").read_bytes())
+    for record, row in zip(metrics["records"], rows):
+        record.update(row)
+    write(folder / "metrics.json", metrics)
+    with pytest.raises(ValueError, match="scheduler"):
+        reopen(*seal(root))
+
+def test_all_default_field_orders_round_trip():
+    from itertools import permutations
+    from packages.A.GPU.run import scheduler_identity, fingerprint
+
+    digests = set()
+    for order in permutations(_NAMES):
+        config = schedule.euler(list(order))
+        assert config["_use_default_values"] == list(order)
+        assert scheduler_identity(config) == schedule.NORMALIZED_SHA
+        digests.add(fingerprint(config))
+    assert len(digests) == 5040
