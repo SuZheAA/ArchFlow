@@ -5,6 +5,8 @@ import httpx
 import pytest
 
 from packages.A.R08a.test_iterations import save, start, run
+from packages.A.R04c import workflow
+from packages.A.R08a.history import History
 from packages.A.R16b.projects import ProjectError
 from packages.A.R16g.test_templates import FIELDS
 from packages.A.R17b.preview import Preview, application
@@ -101,6 +103,42 @@ def test_comparison_rules(tmp_path, monkeypatch, field):
     else:
         with pytest.raises(ProjectError, match="SOURCE_MISMATCH"):
             left.compare(right)
+
+
+@pytest.mark.parametrize("field,value,match", [
+    ("model_id", "simulation-other", False),
+    ("revision", "simulation-v2", False),
+    ("revision", None, True),
+])
+def test_distinct_simulation_declarations(tmp_path, monkeypatch, field, value, match):
+    """只替换夹具中的离线声明，保存、回放和逐项比较都调用正常流程。"""
+    history, pid = start(tmp_path)
+    base = run(history, pid)
+    first = save(history, pid, base)
+    old = workflow.capability()
+    with monkeypatch.context() as change:
+        change.setattr(workflow, "CID", "cap_localimage02")
+        build = workflow.capability
+
+        def different():
+            cap = build()
+            cap["model"][field] = value
+            return cap
+
+        change.setattr(workflow, "capability", different)
+        revised = History(workflow.Workflow(history.ws))
+        brief = revised.flow.templates.save(pid, FIELDS)["brief"]
+        item = run(revised, pid, 17, (base[2][0], brief))
+        second = save(revised, pid, item)
+
+    flow = workflow.Workflow(history.ws)
+    left, right = [Version(flow, pid, key) for key in (first, second)]
+    assert left.restore()["capability"]["model"] == old["model"]
+    assert right.restore()["capability"]["model"] == dict(old["model"], **{field: value})
+    for a, b in [(left, right), (right, left)]:
+        same = a.compare(b)["same"]
+        assert same["camera"] and same["normalized"]
+        assert same["model"] is match
 
 
 def test_change_during_last_check(tmp_path, monkeypatch):
