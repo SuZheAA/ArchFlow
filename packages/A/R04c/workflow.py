@@ -70,7 +70,7 @@ def simulate(raw, request):
 class _BoundJobs(Jobs):
     """每次写入持有 SQLite 写锁后再复核授权。禁止借旧任务重试不同的配置。"""
     def __init__(self, configs, key, request):
-        super().__init__(configs.archive.ws)
+        super().__init__(configs.archive.ws, simulated=[capability()])
         self.configs, self.key, self.request = configs, key, request
 
     @contextmanager
@@ -157,7 +157,8 @@ class Workflow:
                 # 只允许请求新的尝试。retry 在写锁内按原配置重新核查文件与授权。
                 error["retryable"] = True
                 error["message"] = "标准图无法核验，请恢复与登记摘要一致的文件后再重试"
-            failed = Jobs(self.archive.ws).receive(pid, rid, number, uid("receipt"), error=error)
+            failed = Jobs(self.archive.ws, simulated=[capability()]).receive(
+                pid, rid, number, uid("receipt"), error=error)
             if isinstance(exc, ProjectError) and str(exc) != "TRANSFORM_INVALID":
                 raise
             return failed

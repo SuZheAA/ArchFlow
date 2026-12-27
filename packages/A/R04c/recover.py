@@ -8,7 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from packages.A.R02b.compiler import digest
 from packages.A.R16b.projects import ProjectError, Projects
 from packages.A.R16e.jobs import Jobs, failure, uid
-from .workflow import Workflow
+from .workflow import Workflow, capability
 
 
 def confirm(flow, pid, key, rid, expected):
@@ -36,7 +36,7 @@ def confirm(flow, pid, key, rid, expected):
             return item
 
     try:
-        item = Pending(flow.archive.ws).receive(
+        item = Pending(flow.archive.ws, simulated=[capability()]).receive(
             pid, rid, expected, uid("receipt"), error=failure("INTERRUPTED", "已确认本机模拟中断"))
     except (TypeError, KeyError, IndexError, ValueError) as exc:
         raise ProjectError("STATE_INCONSISTENT") from exc
