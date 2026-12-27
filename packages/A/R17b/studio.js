@@ -173,6 +173,82 @@ measure.onclick=async ()=>{
     if(draft) note.textContent+=' 本页已暂存取舍。重新核对后确认同一任务可恢复。';
   } finally {lock(false);}
 };
+const planPanel=el('planPanel'), planForm=el('planForm'), planStatus=el('planStatus');
+let originalSeed=null;
+function clearPlan() {
+  for(const id of ['planStatus','planSettings','planRequest','planDigest']) el(id).textContent='';
+  el('planResult').hidden=true;
+  if(!planPanel.hidden && seed.value!==originalSeed)
+    planStatus.textContent='草案只用登记种子，请恢复为 '+originalSeed+' 后核对。';
+}
+function planOptions() {
+  const opts={strength:el('strength').valueAsNumber};
+  if(el('steps').value!=='') opts.steps=el('steps').valueAsNumber;
+  if(el('guidance').value!=='') opts.guidance_scale=el('guidance').valueAsNumber;
+  return opts;
+}
+function renderPlan(data, input, options) {
+  if(data.source!==input.source || data.configuration!==input.configuration ||
+     data.seed!==input.seed || data.original_sha256!==el('sha').textContent ||
+     data.executable!==false || !data.options ||
+     Object.keys(data.options).length!==Object.keys(options).length ||
+     Object.keys(options).some(k=>data.options[k]!==options[k])) throw Error('binding');
+  if(data.stage==='too_long') {
+    planStatus.textContent='提示超过 77 个词元。请在上方核对提示长度，确认超限段后另拟版本。';
+    return;
+  }
+  if(data.stage==='insufficient_steps') {
+    planStatus.textContent='有效步数不足 1，请增大重绘强度或步数。';
+    return;
+  }
+  const validHash=v=>typeof v==='string' && /^[0-9a-f]{64}$/.test(v);
+  if(data.stage!=='sdxl_draft' || !validHash(data.draft_sha256) || !validHash(data.request_sha256) ||
+     !Array.isArray(data.counts) || data.counts.length!==2 ||
+     !data.counts.every(n=>Number.isInteger(n)&&n>=2&&n<=77) ||
+     !Array.isArray(data.settings) || data.settings.length!==4) throw Error('response');
+  const expected={seed:input.seed,steps:options.steps??20,strength:options.strength,
+                  guidance_scale:options.guidance_scale??5};
+  const labels=['种子','步数','重绘强度','引导系数'];
+  const summary=Object.keys(expected).map((name,i)=>{
+    const row=data.settings[i], implicit=!(name in input);
+    if(row.name!==name || row.value!==expected[name] ||
+       row.source!==(implicit?'default':'explicit')) throw Error('setting');
+    return labels[i]+' '+row.value+(implicit?'（默认）':'');
+  });
+  el('planSettings').textContent=summary.join(' · ');
+  el('planRequest').textContent=data.request_sha256;
+  el('planDigest').textContent=data.draft_sha256;
+  el('planResult').hidden=false;
+  planStatus.textContent='两套长度 '+data.counts.join(' / ')+'。草案已核对，未提交或生成。';
+}
+planForm.oninput=clearPlan;
+planForm.onsubmit=async event=>{
+  event.preventDefault();
+  if(busy || !snapshot || planPanel.hidden || seed.value!==originalSeed) return;
+  clearPlan();
+  const options=planOptions();
+  if(!(options.strength>0)) {
+    planStatus.textContent='重绘强度须大于 0。';
+    return;
+  }
+  const input={source:Number(source.value),configuration:snapshot,seed:Number(originalSeed),...options};
+  lock(true);
+  planStatus.textContent='正在复核本机来源、模板和词表…';
+  try {
+    const data=await (await api('sdxl-draft',input)).json();
+    if(input.configuration!==snapshot || input.source!==Number(source.value) ||
+       seed.value!==originalSeed || JSON.stringify(options)!==JSON.stringify(planOptions())) {
+      clearPlan();
+      return;
+    }
+    renderPlan(data,input,options);
+  } catch {
+    rememberDraft();
+    clear();
+    note.textContent='草案核对失败。请检查原件授权、配置与本机分词环境后重新核对。';
+    if(draft) note.textContent+=' 本页已暂存取舍，确认同一任务后可恢复。';
+  } finally {lock(false);}
+};
 const edgeImage=el('edgeImage'), edgeForm=el('edges'), edgeStatus=el('edgeStatus');
 function clearEdges() {
   el('edgeResult').hidden=true;
@@ -241,6 +317,7 @@ async function checksum(blob) {
 function lock(on) {
   busy=on;
   el('edgeInputs').disabled=on || !snapshot;
+  el('planInputs').disabled=on || !snapshot || planPanel.hidden || seed.value!==originalSeed;
   measure.disabled=on || !snapshot || lengthPanel.hidden;
   updateSave();
   source.disabled=on || source.options.length===0;
@@ -260,6 +337,11 @@ function reset() {
   note.textContent='';
 }
 function clear() {
+  planPanel.hidden=true;
+  planPanel.open=false;
+  originalSeed=null;
+  planForm.reset();
+  clearPlan();
   lengthPanel.hidden=true;
   lengthPanel.open=false;
   clearLengths();
@@ -323,6 +405,8 @@ async function refresh() {
     seed.value=String(data.seed);
     snapshot=data.configuration;
     lengthPanel.hidden=data.length_preview!==true;
+    originalSeed=seed.value;
+    planPanel.hidden=lengthPanel.hidden || data.draft_preview!==true;
     for(const item of data.parents??[]) {
       const label='已核对历史版 · 种子 '+item.seed+' · '+item.version.slice(0,12);
       parents.set(item.version,{source:snapshot,label});
@@ -330,6 +414,7 @@ async function refresh() {
     note.textContent='已核对原图和登记摘要。';
     if(sameSource()) {
       seed.value=draft.seed;
+      clearPlan();
       note.textContent+=' 已保留原种子，请确认同一任务后核对暂存取舍。';
     }
   } catch {
@@ -366,7 +451,7 @@ el('edit').onsubmit=async event=>{
 };
 source.onchange=()=>{draft=null;refresh();};
 el('reload').onclick=refresh;
-seed.oninput=()=>{draft=null;reset();lock(busy);};
+seed.oninput=()=>{draft=null;reset();clearPlan();lock(busy);};
 confirm.onchange=()=>lock(busy);
 window.addEventListener('pagehide',()=>{draft=null;parents.clear();clear();});
 window.addEventListener('pageshow',e=>{if(e.persisted) refresh();});
