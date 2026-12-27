@@ -50,6 +50,9 @@ def reopen(root, inventory, pin, batch, version=None):
     def obj(name):
         return json.loads(output(name + ".json"))
 
+    failure = "outputs/" + batch + "/failure.json"
+    qa.require(failure not in files and not (root / failure).exists()
+               and not (root / failure).is_symlink(), "failed batch")
     original = read("inputs/input.json")
     meta = json.loads(original)
     _current(meta)
@@ -74,8 +77,22 @@ def reopen(root, inventory, pin, batch, version=None):
     qa.require(isinstance(scripts, dict) and scripts and run["phase"] == "paired" and run["inputs"] == qa.sha(original)
                and run["weights"] == _digest(models) and run["script"] == _digest(scripts)
                and run["config"] == qa.CONFIG_SHA and run["environment"], "run identity")
-    rows = [json.loads(line) for line in output("attempts.jsonl").splitlines()]
+    log = output("attempts.jsonl")
+    qa.require(log.endswith(b"\n"), "partial log")
+    rows = [json.loads(line) for line in log.splitlines()]
     qa.validate(rows)
+    complete = dict(planned=6, not_started=0, damaged_tail=False, confirmed_started=6,
+                    attempts=6, ok=6, oom=0, human_review=None)
+    metrics = obj("metrics")
+    summary = metrics["summary"]
+    qa.require(_digest(obj("counts")) == _digest(complete)
+               and _digest({k: summary.get(k) for k in complete}) == _digest(complete), "batch counts")
+    records = metrics["records"]
+    qa.require(isinstance(records, list) and len(records) == len(rows), "export count")
+    for row, record in zip(rows, records):
+        qa.require("condition_adherence" in record and
+                   _digest({k: v for k, v in record.items() if k != "condition_adherence"}) == _digest(row),
+                   "export identity")
     index = []
     selected = None
     for row in rows:
@@ -88,6 +105,7 @@ def reopen(root, inventory, pin, batch, version=None):
         with Image.open(BytesIO(raw), formats=["PNG"]) as im:
             qa.require(im.size == (512, 512) and im.mode == "RGB" and not im.is_animated, "image")
             im.load()
+            qa.require(any(lo != hi for lo, hi in im.getextrema()), "constant output")
         # 同一臂冷热可能逐字节相同。版本必须同时绑定原清单、批次和调用位置。
         key = _digest(["paired-v1", pin, batch, arm, repeat, row["output"]])
         info = dict(version=key, arm=arm, repeat=repeat, output_sha256=row["output"])
