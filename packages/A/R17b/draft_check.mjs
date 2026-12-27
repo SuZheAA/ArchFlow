@@ -79,6 +79,46 @@ try {
     await edges();
     await pair();
     assert((await $('#controlStatus').textContent()).includes('50 / 200'));
+    const paired=await $('#savedControl').inputValue();
+    assert(paired.startsWith('AFC1|50|200|') && paired.endsWith(await $('#savedPlan').inputValue()));
+    const resumePair=async text=>{
+      await $('#priorPlan').fill(text);
+      await $('#restorePlan').click();
+      await page.waitForFunction(()=>!document.getElementById('reload').disabled);
+    };
+    await $('#edgeLow').fill('100');
+    assert.equal(await $('#savedControl').inputValue(),'');
+    for(const bad of [paired.replace('|50|','|050|'),paired.replace('|50|','|200|'),paired+'x',paired.slice(0,152)]) {
+      await resumePair(bad);
+      assert(await $('#planResult').isHidden());
+      assert.equal(await $('#edgeLow').inputValue(),'100');
+    }
+    await page.reload();
+    await $('#image').waitFor();
+    await $('#planPanel summary').click();
+    await $('#edgePanel > summary').click();
+    assert.equal(await $('#savedControl').inputValue(),'');
+    const parts=paired.split('|');
+    for(const pos of [3,4,5,-1]) {
+      const copy=[...parts];
+      if(pos!==-1) copy[pos]=(copy[pos][0]==='0'?'1':'0')+copy[pos].slice(1);
+      await resumePair(copy.join('|'));
+      assert.equal(await $('#edgeLow').inputValue(),'50');
+      assert(await $('#edgeResult').isHidden());
+      assert(await $('#cpuDetails').isHidden());
+      assert.equal(await $('#savedControl').inputValue(),'');
+      await inspect();
+      await edges();
+      await pair();
+      if(pos===-1) {
+        assert.equal(await $('#savedControl').inputValue(),paired);
+        assert((await $('#controlStatus').textContent()).includes('逐项一致'));
+      } else {
+        assert(await $('#controlDetails').isHidden());
+        assert.equal(await $('#savedControl').inputValue(),'');
+        assert((await $('#controlStatus').textContent()).includes('不一致'));
+      }
+    }
     await $('#strength').fill('0.55');
     assert(await $('#checkControl').isDisabled());
     assert.equal(await $('#controlDigest').textContent(),'');
@@ -211,7 +251,7 @@ try {
     await $('#image').waitFor();
     assert(await $('#submit').isDisabled()&&!await $('#confirm').isChecked());
     assert.deepEqual(errors,[]);
-    console.log('PASS',host,width,'restore, wrong source, tampering, defaults, overrides, too few steps, overflow, seed, CPU inputs, Canny pairing, mixed response, recovery');
+    console.log('PASS',host,width,'restore, wrong source, tampering, defaults, overrides, too few steps, overflow, seed, CPU inputs, Canny pairing, reload and compare receipts, mixed response, recovery');
     await page.close();
   }
 }finally{await browser.close()}

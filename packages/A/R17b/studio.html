@@ -63,7 +63,7 @@
 </fieldset>
 <fieldset id="restoreInputs" disabled>
 <legend>重新核对以前的参数</legend>
-<label>粘贴同一视图与提示版本的参数记录
+<label>粘贴同一视图与提示版本的参数记录或边缘配对记录
 <textarea id="priorPlan" rows="2" spellcheck="false" autocomplete="off"></textarea></label>
 <button type="button" id="restorePlan">核对并恢复参数</button>
 </fieldset>
@@ -112,6 +112,9 @@
 <div id="controlDetails" hidden>
 <small>条件张量摘要</small><code id="controlTensor"></code>
 <small>配对核对回执</small><code id="controlDigest"></code>
+<label>边缘配对记录，复制后仅在本机保留
+<textarea id="savedControl" rows="5" readonly spellcheck="false" autocomplete="off"></textarea></label>
+<p>下次将整行粘贴到上方「重新核对以前的参数」。恢复参数后仍须重新计算和核对，记录本身不能授权、生成或提供图像。</p>
 </div>
 </div>
 </details>
