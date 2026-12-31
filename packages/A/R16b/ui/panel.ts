@@ -1,7 +1,7 @@
-import {defineComponent, onMounted, ref, computed} from "vue";
+import {defineComponent, onBeforeUnmount, onMounted, ref, computed} from "vue";
+import AssetPreview, {projectCheck,type Asset} from "./assetPreview";
 import "./panel.css";
 
-type Asset = {asset_id:string; filename:string; role:string; sha256:string; rights:{revoked_at:string|null}};
 type Brief = {design_brief_id:string; version:number; subject:string; site:string; style:string;
   materials:{finish:string}[]; light:string};
 type Snapshot = {brief:Brief; prompt:{positive:string}};
@@ -22,13 +22,15 @@ const messages: Record<string,string> = {
   IDEMPOTENCY_CONFLICT:"前次提交与当前内容不同，请刷新核对。",
 };
 export default defineComponent({
+  components:{AssetPreview},
   props:{archived:Boolean,pid:{type:String,required:true}},
   setup(props) {
     const root = "/api/projects/" + props.pid;
     const data = ref<State>({assets:[],templates:[],jobs:[],capabilities:[]});
     const busy = ref(false), message = ref(""), revision = ref(0);
     const file = ref<HTMLInputElement>(), source = ref(""), auth = ref(""), allow = ref(false);
-    const chosen = ref<Asset>(), failed = ref(false);
+    const chosen = ref<Asset>(), denied = ref(new Set<string>());
+    const check = projectCheck(root), thumbRevision = ref(0);
     const bid = ref(""), version = ref(0), style = ref("建筑写实"), subject = ref("两层庭院住宅");
     const finish = ref("浅灰砖"), site = ref("南侧临街"), light = ref("diffuse");
     const cid = ref(""), width = ref<number|"">(640), timeout = ref(false);
@@ -39,8 +41,10 @@ export default defineComponent({
       s.brief.design_brief_id === bid.value && s.brief.version === version.value));
     const latest = computed(() => Math.max(0, ...data.value.templates.filter(s =>
       s.brief.design_brief_id === bid.value).map(s => s.brief.version)));
-    async function call<T>(path:string, body?:object, headers?:Record<string,string>):Promise<T> {
-      const response = await fetch(root+path,{method:body?"POST":"GET",cache:"no-store",
+    const lifetime = new AbortController();
+    onBeforeUnmount(()=>lifetime.abort());
+    async function call<T>(path:string, body?:object, headers?:Record<string,string>, signal?:AbortSignal):Promise<T> {
+      const response = await fetch(root+path,{signal,method:body?"POST":"GET",cache:"no-store",
         headers:headers || {"Content-Type":"application/json"},
         body:body instanceof File?body:JSON.stringify(body)}).catch(()=>{throw Error("连接失败，请检查本机服务。");});
       const result = await response.json().catch(()=>{
@@ -53,13 +57,33 @@ export default defineComponent({
       return result;
     }
     async function refresh() {
-      data.value = await call<State>("/work");
-      presets.value = props.archived ? [] : await call<Saved[]>("/presets");
+      // 登记尚未重读或读取失败时，旧图和下载入口都不可继续使用。
+      if (lifetime.signal.aborted) return;
+      const signal = AbortSignal.any([lifetime.signal,AbortSignal.timeout(30000)]);
+      async function read<T>(path:string) {
+        try {
+          const value = await call<T>(path,undefined,undefined,signal);
+          signal.throwIfAborted();
+          return value;
+        } catch (error) {
+          if (signal.aborted && signal.reason?.name==="TimeoutError")
+            throw Error("工作台刷新超时，请重新刷新核对。");
+          throw error;
+        }
+      }
+      const selectedId = chosen.value?.asset_id;
+      chosen.value = undefined;
+      data.value.assets = [];
+      presets.value = [];
+      data.value = await read<State>("/work");
+      if (selectedId) chosen.value = data.value.assets.find(a =>
+        a.asset_id === selectedId && !a.rights.revoked_at);
+      denied.value.clear();
+      thumbRevision.value++;
+      revision.value++;
+      presets.value = props.archived ? [] : await read<Saved[]>("/presets");
       if (!presets.value.some(p=>p.key===selected.value)) selected.value = presets.value[0]?.key || "";
       if (!cid.value) cid.value = data.value.capabilities[0].capability_id;
-      if (chosen.value) chosen.value = data.value.assets.find(a =>
-        a.asset_id === chosen.value?.asset_id && !a.rights.revoked_at);
-      revision.value++; failed.value=false;
     }
     async function run(fn:()=>Promise<void>) {
       if (busy.value) return;
@@ -145,13 +169,13 @@ export default defineComponent({
     }
     function show(a:Asset) {
       const live=data.value.assets.find(x=>x.asset_id===a.asset_id && !x.rights.revoked_at);
-      chosen.value=live;failed.value=false;revision.value++;
+      chosen.value=live;revision.value++;
       message.value=live?"":messages.AUTH_DENIED;
       document.querySelector(".desk")?.scrollIntoView();
     }
     function reload() {run(async()=>{});}
     onMounted(reload);
-    return {root,data,busy,message,revision,file,source,auth,allow,chosen,failed,bid,version,style,
+    return {root,data,busy,message,revision,file,source,auth,allow,chosen,check,messages,thumbRevision,denied,bid,version,style,
       subject,site,finish,light,cid,width,timeout,current,latest,upload,revoke,load,save,launch,
       presets,selected,line,seed,quality,saveConfig,restoreConfig,attempt,recall,show,reload};
   },
@@ -173,21 +197,25 @@ export default defineComponent({
           <p v-if="archived">已归档，可查看历史和撤销授权。</p>
           <p v-else>仅本机保存，最多 16 MiB 和 2400 万像素。</p>
           <button class="thumb" v-for="a in data.assets" :key="a.asset_id" @click="show(a)"
-            :disabled="a.rights.revoked_at" :aria-pressed="chosen?.asset_id===a.asset_id">
-            <img v-if="!a.rights.revoked_at" :key="revision" :src="root+'/assets/'+a.asset_id+'/preview/thumb'" alt="">
-            <span>{{a.role==='output'?'模拟结果':a.filename}}<br><small>{{a.rights.revoked_at?'已撤权':a.asset_id.slice(-8)}}</small></span>
+            :disabled="!!a.rights.revoked_at || denied.has(a.asset_id)" :aria-pressed="chosen?.asset_id===a.asset_id">
+            <AssetPreview v-if="!a.rights.revoked_at && !denied.has(a.asset_id)" thumb
+              :key="thumbRevision" :root="root" :check="check" :asset="a" :messages="messages"
+              @denied="denied.add(a.asset_id)"/>
+            <span>{{a.role==='output'?'模拟结果':a.filename}}<br><small>{{a.rights.revoked_at?'已撤权':denied.has(a.asset_id)?'授权不可用':a.asset_id.slice(-8)}}</small></span>
           </button>
         </div>
         <div>
           <h3>{{chosen ? chosen.filename : '图像预览'}}</h3>
           <template v-if="chosen">
-            <img class="full" v-if="!failed" :key="revision" :src="root+'/assets/'+chosen.asset_id+'/preview/full'"
-              @error="failed=true" alt="原尺寸视图">
-            <button v-else @click="show(chosen)">预览失败，重新读取</button>
+            <template v-if="denied.has(chosen.asset_id)">
+              <p role="alert">{{messages.AUTH_DENIED}}</p>
+              <p>请核对使用权，再刷新工作台。</p>
+            </template>
+            <AssetPreview v-else :key="chosen.asset_id+':'+revision" :root="root" :asset="chosen"
+              :check="check" :messages="messages" @denied="denied.add(chosen.asset_id)" @retry="show(chosen)"/>
             <p>{{chosen.pixel_size.width}} × {{chosen.pixel_size.height}} px　·　EXIF {{chosen.exif_orientation || '无'}}</p>
             <code>{{chosen.asset_id}}<br>SHA-256　{{chosen.sha256}}</code>
-            <p><a :href="root+'/assets/'+chosen.asset_id" :download="chosen.filename">下载原始字节</a>
-            <button class="archive" @click="revoke(chosen)">撤销授权</button></p>
+            <p><button class="archive" @click="revoke(chosen)">撤销授权</button></p>
           </template>
           <p v-else>选择左侧文件查看图像、尺寸和原件摘要。</p>
         </div>

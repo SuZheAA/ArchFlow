@@ -31,8 +31,51 @@ try {
     await page.getByLabel("图像来源").fill("自制色块");
     await page.getByLabel("授权引用").fill("本地自制");
     await page.getByLabel("我确认拥有本地使用权").check();
+    // 让上传触发的第一次解码先完成，工作台刷新仍在等待配置列表。
+    let firstDecoded = false;
+    await page.route("**/presets",async r=>{
+      await page.waitForFunction(()=>document.querySelector(".thumb:disabled") &&
+        document.querySelector(".full")?.naturalWidth===120);
+      firstDecoded = true;
+      await r.continue();
+    },{times:1});
     await button("保存原件").click();
-    await page.locator(".thumb").waitFor();
+    await page.locator(".thumb:enabled").waitFor();
+    assert(firstDecoded);
+    await page.waitForFunction(()=>document.querySelector(".full")?.naturalWidth===120);
+    const select = () => page.locator(".thumb",{hasText:"test.png"}).click();
+    const inject = handler => page.route("**/preview/full",handler,{times:1});
+    const loaded = () => page.waitForFunction(()=>document.querySelector(".full")?.naturalWidth===120);
+    for (const [status,detail,text] of [
+      [403,"AUTH_DENIED","本地授权缺失、已过期或已撤销。"],
+      [409,"VERSION_STALE","版本有变化，请刷新后再试。"],
+      [409,"PREVIEW_FAILED","预览编码失败，请重新读取。"],
+      [500,"private-value","预览暂时不可用，请重新读取。"]
+    ]) {
+      await inject(r=>r.fulfill({status,json:{detail}}));
+      await select();
+      await page.getByRole("alert").filter({hasText:text}).waitFor();
+      assert.equal(await page.locator(".full,.desk a[download]").count(),0);
+      assert.equal(await page.getByText("private-value").count(),0);
+      if (status===403) {
+        assert.equal(await page.locator(".thumb img").count(),0);
+        assert.equal(await button("重新读取").count(),0);
+        await button("刷新工作台").click();
+      } else {
+        await button("重新读取").click();
+      }
+      await loaded();
+    }
+    await inject(async r=>{
+      const response=await r.fetch();
+      await r.fulfill({response,headers:{...response.headers(),"x-original-sha256":"0".repeat(64)}});
+    });
+    await select();
+    await page.getByRole("alert").filter({hasText:"文件摘要异常"}).waitFor();
+    assert.equal(await page.locator(".full,.desk a[download]").count(),0);
+    await button("重新读取").click();
+    await loaded();
+    console.log("Preview refusal, stale version, encoding, unknown error, digest and retry OK");
     await button("新建模板").click();
     await page.locator(".snapshot",{hasText:"v1"}).waitFor();
     await page.getByLabel("种子").fill("42");
@@ -74,8 +117,31 @@ try {
   await page.locator(".thumb",{hasText:"test.png"}).click();
   await page.waitForFunction(()=>document.querySelector(".full")?.naturalWidth===120);
   assert.equal(await page.locator(".thumb").count(),3);
+  // 人为延迟上一张图片的响应，即使传输层没有取消，也不能覆盖新选择。
+  await page.evaluate(()=>{
+    const original=window.fetch;
+    window.fetch=(url,init)=>{
+      if (!String(url).endsWith("/preview/full")) return original(url,init);
+      window.fetch=original;
+      return new Promise(resolve=>{
+        window.finishOldPreview=()=>resolve(Response.json({detail:"AUTH_DENIED"},{status:403}));
+      });
+    };
+  });
+  await page.locator(".thumb",{hasText:"test.png"}).click();
+  await page.waitForFunction(()=>!!window.finishOldPreview);
+  assert.equal(await page.locator(".full,.desk a[download]").count(),0);
   await button("查看结果").first().click();
   await page.waitForFunction(()=>document.querySelector(".full")?.naturalWidth===640);
+  await page.evaluate(async()=>{
+    window.finishOldPreview();
+    delete window.finishOldPreview;
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+  });
+  assert.equal(await page.locator(".full").evaluate(img=>img.naturalWidth),640);
+  assert.equal(await page.locator(".desk a[download]").count(),1);
+  assert.equal(await page.locator(".thumb:disabled").count(),0);
+  console.log("Late preview denial cannot overwrite the current selection");
   await page.screenshot({path:path.join(out,phase+".png"),fullPage:true});
   await page.setViewportSize({width:390,height:844});
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
