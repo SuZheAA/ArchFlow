@@ -69,6 +69,33 @@ def telemetry(stop,values):
         stop.wait(1)
 
 
+def prompt_ids(base,cfg,tokenizer_cls):
+    """Check both SDXL text inputs on CPU before loading either encoder."""
+    texts=[cfg.get('prompt'),cfg.get('negative')]
+    qa.require(all(isinstance(t,str) for t in texts) and texts[0].strip(),'prompt text')
+    batches=[]
+    for sub,pad in (('tokenizer',49407),('tokenizer_2',0)):
+        tok=tokenizer_cls.from_pretrained(str(base/sub),local_files_only=True)
+        qa.require(not tok.is_fast and tok.model_max_length==77 and tok.padding_side=='right'
+                   and (tok.bos_token_id,tok.eos_token_id,tok.pad_token_id)==(49406,49407,pad),
+                   'prompt tokenizer')
+        options=dict(add_special_tokens=True,truncation=False,verbose=False)
+        rows=tok(texts,padding=False,**options).input_ids
+        qa.require(isinstance(rows,list) and len(rows)==2,'prompt tokens')
+        expected=[]
+        for row in rows:
+            qa.require(isinstance(row,list) and 2<=len(row)<=77,'prompt length')
+            qa.require(all(type(n) is int and 0<=n<=49407 for n in row)
+                       and row[0]==49406 and row[-1]==49407,'prompt tokens')
+            # PAD can equal EOS or a valid content ID. Use the unpadded length.
+            expected.append(row+[pad]*(77-len(row)))
+        ids=tok(texts,padding='max_length',max_length=77,return_tensors='pt',**options).input_ids
+        qa.require(ids.shape==(2,77) and str(ids.dtype)=='torch.int64' and ids.device.type=='cpu'
+                   and ids.tolist()==expected,'prompt padding')
+        batches.append(ids)
+    return batches
+
+
 def components(root,arm,cfg,shared,source,stats):
     import torch
     from transformers import CLIPTokenizer, CLIPTextModel, CLIPTextModelWithProjection
@@ -85,11 +112,10 @@ def components(root,arm,cfg,shared,source,stats):
         stats['load_s']+=CLOCK()-t
         return model
     emb=[]
-    for suffix,cls in [('',CLIPTextModel),('_2',CLIPTextModelWithProjection)]:
-        tok=CLIPTokenizer.from_pretrained(str(base/('tokenizer'+suffix)),local_files_only=True)
+    batches=prompt_ids(base,cfg,CLIPTokenizer)
+    encoders=[('',CLIPTextModel),('_2',CLIPTextModelWithProjection)]
+    for (suffix,cls),ids in zip(encoders,batches,strict=True):
         model=load(cls,base/('text_encoder'+suffix)).to('cuda')
-        ids=tok([cfg['prompt'],cfg['negative']],padding='max_length',max_length=tok.model_max_length,
-                truncation=True,return_tensors='pt').input_ids
         encoded=model(ids.cuda(),output_hidden_states=True)
         emb.append(encoded.hidden_states[-2].cpu())
         if suffix:
@@ -229,7 +255,10 @@ def worker(arm,a,base):
                        peak_reserved=torch.cuda.max_memory_reserved(),status='ok')
         except Exception as exc:
             reasons={'outside budget':'budget','blank output':'blank_output',
-                     'invalid encoding':'numeric','nonfinite decode':'numeric'}
+                     'invalid encoding':'numeric','nonfinite decode':'numeric',
+                     'prompt length':'prompt_length','prompt text':'prompt_text',
+                     'prompt tokenizer':'prompt_tokenizer','prompt tokens':'prompt_tokens',
+                     'prompt padding':'prompt_padding'}
             row.setdefault('failure',reasons.get(str(exc),type(exc).__name__))
             if isinstance(exc,torch.cuda.OutOfMemoryError):
                 row.update(failure='cuda_oom',peak_allocated=torch.cuda.max_memory_allocated(),

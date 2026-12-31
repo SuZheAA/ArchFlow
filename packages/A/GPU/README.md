@@ -2,6 +2,8 @@
 
 依据 [GPU 运维边界](../../../docs/management/GPU-Security.md)、[三臂规则](../../../docs/management/Phase-02-PoC-Supplement.md)及 [R01b 提示](../R01b/README.md)。本目录是独立的运维与复核工具。代码未接入线上任务队列，未修改 IF 1.0.1，未替代 Windows PE 或第三方独立签收。以下命令从仓库根运行。普通 CI 只运行第一条。
 
+技术验证仅使用已固定的 technical.json 和已核准的分词器。加载任一文本编码器前，在 CPU 上分别检查两套慢速 CLIP 的正、负文本，显式空负词保留起止符。每行含起止符最多 77 个 ID，任一路超长即失败。按原长度逐项核对右侧填充后的张量，保留正文中的零值。失败记录只写分类。脚本变更会改变实验指纹，旧结果只对应原版本，任何新运行均须重新复核与授权。
+
 ```sh
 python -B -m unittest packages.A.GPU.test_gpu
 python -I -B packages/A/GPU/synthetic_cpu.py

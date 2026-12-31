@@ -22,6 +22,106 @@ def synthetic():
             for k in 'NCD' for r in cfg['passes']]
 
 
+class PromptIds(unittest.TestCase):
+    def setUp(self):
+        self.reset_pair()
+
+    def reset_pair(self):
+        self.cfg=dict(prompt='residence',negative='')
+        self.rows=[[[49406,0,49407],[49406,49407]],[[49406,9,0,49407],[49406,49407]]]
+        self.states=[]
+        for i,pad in enumerate((49407,0)):
+            tok=Mock(is_fast=False,padding_side='right',model_max_length=77,
+                     bos_token_id=49406,eos_token_id=49407,pad_token_id=pad)
+            padded=[row+[pad]*(77-len(row)) for row in self.rows[i]]
+            tensor=Mock(shape=(2,77),dtype='torch.int64')
+            tensor.device.type='cpu'
+            tensor.tolist.return_value=padded
+            tok.side_effect=[Mock(input_ids=self.rows[i]),Mock(input_ids=tensor)]
+            self.states.append((tok,tensor))
+        self.factory=Mock()
+        self.factory.from_pretrained.side_effect=[s[0] for s in self.states]
+
+    def encode(self):
+        return run.prompt_ids(Path('base'),self.cfg,self.factory)
+
+    def test_exact_limit_both_sides(self):
+        for i in range(2):
+            for j in range(2):
+                row=[49406]+[i+j]*75+[49407]
+                self.rows[i][j]=row
+                self.states[i][1].tolist.return_value[j]=row.copy()
+        self.encode()
+
+    def test_untruncated_and_distinct_pads(self):
+        self.assertEqual(self.encode(),[s[1] for s in self.states])
+        for i,(tok,_) in enumerate(self.states):
+            folder='tokenizer_2' if i else 'tokenizer'
+            self.factory.from_pretrained.assert_any_call(str(Path('base')/folder),local_files_only=True)
+            self.assertEqual(tok.call_count,2)
+            for call in tok.call_args_list:
+                self.assertEqual(call.args,(['residence',''],))
+                self.assertIs(call.kwargs['truncation'],False)
+                self.assertIs(call.kwargs['add_special_tokens'],True)
+            self.assertIs(tok.call_args_list[0].kwargs['padding'],False)
+            self.assertEqual(tok.call_args_list[1].kwargs['padding'],'max_length')
+
+    def test_one_overflow_never_padded(self):
+        for i in range(2):
+            for j in range(2):
+                with self.subTest(encoder=i,side=j):
+                    self.reset_pair()
+                    self.cfg['negative']='night'
+                    self.rows[i][j]=[49406]+[5]*76+[49407]
+                    with self.assertRaisesRegex(ValueError,'^prompt length$'):
+                        self.encode()
+                    self.assertEqual(self.states[i][0].call_count,1)
+
+    def test_second_overflow_before_any_model_load(self):
+        fake=Mock(CLIPTokenizer=self.factory)
+        modules={'transformers':fake,'torch':Mock(),'diffusers':Mock(),
+                 'safetensors':Mock(),'safetensors.torch':Mock()}
+        self.rows[1][0]=[49406]+[7]*76+[49407]
+        with patch.dict('sys.modules',modules),self.assertRaisesRegex(ValueError,'^prompt length$'):
+            run.components(Path('models'),'N',self.cfg,None,None,{})
+        fake.CLIPTextModel.from_pretrained.assert_not_called()
+        fake.CLIPTextModelWithProjection.from_pretrained.assert_not_called()
+        modules['diffusers'].AutoencoderKL.from_pretrained.assert_not_called()
+
+    def test_malformed_or_reordered(self):
+        for bad in ([],[49406],[5,49407],[49406,5],[49406,False,49407],[49406,49408,49407]):
+            self.reset_pair()
+            self.rows[1][0]=bad
+            self.assertRaises(ValueError,self.encode)
+        for index,value in ((1,10),(3,0),(76,49407)):
+            self.reset_pair()
+            self.states[1][1].tolist.return_value[0][index]=value
+            self.assertRaises(ValueError,self.encode)
+        self.reset_pair()
+        self.states[0][1].tolist.return_value.reverse()
+        self.assertRaises(ValueError,self.encode)
+
+    def test_tokenizer_and_tensor_contract(self):
+        for field,value in [('padding_side','left'),('pad_token_id',49407),('model_max_length',78),
+                            ('is_fast',True),('bos_token_id',0),('eos_token_id',1)]:
+            self.reset_pair()
+            setattr(self.states[1][0],field,value)
+            self.assertRaises(ValueError,self.encode)
+        for field,value in [('shape',(1,77)),('dtype','torch.float32')]:
+            self.reset_pair()
+            setattr(self.states[0][1],field,value)
+            self.assertRaises(ValueError,self.encode)
+        self.reset_pair()
+        self.states[1][1].device.type='cuda'
+        self.assertRaises(ValueError,self.encode)
+
+    def test_invalid_text_before_tokenization(self):
+        for cfg in ({'prompt':' ','negative':''},{'prompt':'house'},{'prompt':'house','negative':None}):
+            self.cfg=cfg
+            self.assertRaises(ValueError,self.encode)
+        self.factory.from_pretrained.assert_not_called()
+
+
 class Protocol(unittest.TestCase):
     def setUp(self):
         d=tempfile.TemporaryDirectory()
