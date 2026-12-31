@@ -37,7 +37,7 @@ ArchFlow 是一项面向住宅设计与建筑教学的软件工程毕业设计�
 
 ## 系统架构
 
-[现状审计](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/architecture/Implementation-Audit.md)列出提交、仓库内容与缺失证据。当前没有产品源码、数据库迁移、API 契约文件或运行时依赖清单。
+[现状审计](docs/architecture/Implementation-Audit.md)列出提交、仓库内容与缺失证据。当前没有产品源码、数据库迁移、API 契约文件或运行时依赖清单。
 
 目标架构以本机模块化单体为起点，另设一个执行进程处理推理和文件交换。一个移墙动作牵涉开口、房间与撤销历史，可集中核验后提交。工作台只提交带项目和版本的操作，助手不能直接改图。
 
@@ -47,11 +47,11 @@ ArchFlow 是一项面向住宅设计与建筑教学的软件工程毕业设计�
 |应用与执行进程|Python、FastAPI、模型与文件适配器|类型化操作、模型能力核对、任务恢复及约束复验|
 |持久化|SQLite、私有文件目录|项目隔离、版本索引、实验记录和恢复机制|
 
-技术选型待评审。[系统边界与十个模块](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/architecture/Target-Architecture.md) · [领域模型与数据交换](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/architecture/Spatial-Model.md) · [设计与助手交互](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/workflows/Design-and-Agent.md)
+技术选型待评审。[系统边界与十个模块](docs/architecture/Target-Architecture.md) · [领域模型与数据交换](docs/architecture/Spatial-Model.md) · [设计与助手交互](docs/workflows/Design-and-Agent.md)
 
 ## 研究方向
 
-三项必须覆盖的应用拓展是 **CAD 辅助制图、AI 三维制景、设计学习助手**。[三个科研方向](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/research/Research-Roadmap.md)可以用同一扇门来解释。
+三项必须覆盖的应用拓展是 **CAD 辅助制图、AI 三维制景、设计学习助手**。[三个科研方向](docs/research/Research-Roadmap.md)可以用同一扇门来解释。
 
 ![同一扇门的三步研究示例。先记录两间房的通行关系，再标出生成图中误封的门洞，最后复核保留通道的三维模型。](docs/assets/research-tracks.svg)
 
@@ -59,7 +59,7 @@ ArchFlow 是一项面向住宅设计与建筑教学的软件工程毕业设计�
 2. **保留约束。** 优先研究结构匹配、违反定位和局部修正。每次改动须检查模型能力、授权和影响范围，再按同一规则复验。
 3. **支持可编辑成果。** 将确认后的改动映射到 CAD 与三维对象，增量更新关联关系，保留跨版本的人工决定。
 
-[核心算法图与回验路径](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/architecture/Core-Algorithms.md) · [23 项算法规格](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/research/Algorithm-Specifications.md) · [六个优先包与已有研究](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/research/Contribution-Matrix.md)
+[核心算法图与回验路径](docs/architecture/Core-Algorithms.md) · [23 项算法规格](docs/research/Algorithm-Specifications.md) · [六个优先包与已有研究](docs/research/Contribution-Matrix.md)
 
 高级置信校准和自适应 Agent 优化分别冻结。当前优先准备下面的几何研究。
 
@@ -71,7 +71,7 @@ ArchFlow 是一项面向住宅设计与建筑教学的软件工程毕业设计�
 
 ## 评价与复现
 
-[实验协议](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/research/Evaluation-Framework.md)要求按母图划分数据集，登记许可、模型版本、条件、失败和人工修改。几何对照包含原状、距离规则、增加开口符号保护的规则及多证据方法，并分别去掉方向、宿主和转人工机制。
+[实验协议](docs/research/Evaluation-Framework.md)要求按母图划分数据集，登记许可、模型版本、条件、失败和人工修改。几何对照包含原状、距离规则、增加开口符号保护的规则及多证据方法，并分别去掉方向、宿主和转人工机制。
 
 |问题|拟验证方法|
 |---|---|
@@ -91,16 +91,16 @@ ArchFlow 是一项面向住宅设计与建筑教学的软件工程毕业设计�
 |7–8|模型视图迭代|两种来源分别验证、分支恢复与跨模型比较|
 |9–10|参数变体与控制|GH 追溯、条件对照、材质风格与光影|
 
-[并行计划与甘特图](docs/management/Phase-02-Plan.md)预计在 2027 年 1 月 4 日前完成 5 项设计与资料，难以实现此前完成全部十周任务的内部目标。基准情景下，第 3–10 周任务排至 2 月 25 日，必做任务和答辩准备排至 4 月 22 日。本机操作转由 Codex 执行后，全量情景复算至 5 月 3 日。负责人的实际日历仍待核实。**上述日期均为待批准的估算。**
+[并行计划与甘特图](docs/management/Phase-02-Plan.md)预计在 2027 年 1 月 4 日前完成 5 项设计与资料，难以实现此前完成全部十周任务的内部目标。基准情景下，第 3–10 周任务排至 2 月 25 日，必做任务和答辩准备排至 4 月 22 日。全量情景排至 5 月 14 日，比原终点晚 5 天。**上述日期均为待批准的估算。**
 
 - **开工前** · [启动条件](docs/management/Phase-02-Start.md) · [工作包与分工](docs/management/Phase-02-Packages.csv) · [早期可行性试验](docs/management/Phase-02-PoC.md) · [资源与门禁](docs/management/Phase-02-Gates.md) · [风险台账](docs/management/Risk-Register.md)
 - **复核排期** · [30 条排期](docs/management/Phase-02-Schedule.csv) · [任务依赖](docs/management/Phase-02-DAG.md) · [情景预测](docs/management/Phase-02-Forecast.csv) · [容量与复算](docs/management/Phase-02-Replay.md) · [复审入口](docs/management/Phase-02-Review.md)
 
-负责人已授权在启动条件满足后开展获准工作包，GO 尚未通过。模型下载、付费调用、数据外发和教学采集须分别获准。
+正式开发、模型下载、付费调用和教学数据采集仍需另行批准。
 
 ## 开始阅读
 
-先看[需求与证据映射](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/requirements/Architecture-Traceability.md)。也可用 Git 获取已合并的基线，评审中的内容请查看相应分支。
+先看[需求与证据映射](docs/requirements/Architecture-Traceability.md)。也可用 Git 获取已合并的基线，评审中的内容请查看相应分支。
 
 ```sh
 git clone https://github.com/SuZheAA/ArchFlow.git
@@ -116,7 +116,7 @@ git ls-files
 |目录|入口|
 |---|---|
 |[需求](docs/requirements/)|[72 条需求](docs/requirements/Requirements-Traceability-Matrix.csv)对应[29 个用例](docs/requirements/Use-Cases.md)，包括 59 条必覆盖、9 条待核及 4 条自主候选。另见[业务分析](docs/requirements/Domain-Analysis.md)与[功能规格](docs/requirements/Functional-Requirements.md)|
-|[架构](docs/architecture/)|[架构草案](docs/architecture/Phase-02-Architecture.md)、[空间结构](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/architecture/Spatial-Model.md)与[核心算法](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/architecture/Core-Algorithms.md)|
+|[架构](docs/architecture/)|[架构草案](docs/architecture/Phase-02-Architecture.md)、[空间结构](docs/architecture/Spatial-Model.md)与[核心算法](docs/architecture/Core-Algorithms.md)|
 |[研究](docs/research/)|[文献综述](docs/research/Literature-Review.md)、[36 篇题录](docs/research/Literature-Library.csv)、[BibTeX](docs/research/References.bib)、[28 条技术路线](docs/research/Technology-Survey.md)、[62 个仓库](docs/research/Project-Evaluation-Matrix.csv)及[另列的 7 个商业产品](docs/research/Open-Source-Landscape.md)，参见[证据处置](docs/research/Evidence-Review.md)|
 |[管理](docs/management/)|[来源](docs/management/Source-Register.md)、[执行日志](docs/management/Phase-01-Execution-Log.md)及[验收记录](docs/management/Phase-01-Acceptance.md)|
 
@@ -124,7 +124,7 @@ git ls-files
 
 ## 第三方组件与限制
 
-[候选许可核查](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/architecture/Implementation-Audit.md)列出固定版本的上游许可。几何原语、文件编解码、基础模型和宿主渲染属于复用能力，权重、数据、资产和服务须另查授权。本项目不承担结构安全验算、施工合规认证或任意 DWG 无损编辑。
+[候选许可核查](docs/architecture/Implementation-Audit.md)列出固定版本的上游许可。几何原语、文件编解码、基础模型和宿主渲染属于复用能力，权重、数据、资产和服务须另查授权。本项目不承担结构安全验算、施工合规认证或任意 DWG 无损编辑。
 
 ## 许可
 
