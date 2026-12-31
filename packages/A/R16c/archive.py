@@ -47,8 +47,26 @@ def inspect_image(raw, pixel_limit):
         raise ProjectError("IMAGE_CORRUPT") from exc
 
 
+def _check_image_metadata(stream, row):
+    """在摘要核验后比对编码尺寸，不能先按 EXIF 旋转。"""
+    size = row["pixel_size"]
+    try:
+        with Image.open(stream, formats=list(MIME)) as im:
+            if (MIME.get(im.format) != row["media_type"]
+                    or im.size != (size["width"], size["height"])
+                    or getattr(im, "is_animated", False)
+                    or im.getexif().get(274) != row["exif_orientation"]):
+                raise ProjectError("SOURCE_MISMATCH")
+    except (Image.DecompressionBombError, ValueError, TypeError, SyntaxError, OSError,
+            OverflowError, IndexError) as exc:
+        raise ProjectError("SOURCE_MISMATCH") from exc
+
+
 def check_rights(rights):
-    if (rights["local_use"] != "allowed" or not (rights["authorization_ref"] or "").strip()
+    # 旧登记也应满足新建登记的内容要求，核对时保留引用原值。
+    reference = rights["authorization_ref"]
+    if (rights["local_use"] != "allowed" or not isinstance(reference, str)
+            or not any(c.isprintable() and not c.isspace() for c in reference)
             or rights["revoked_at"] or (rights["expires_at"] and
             datetime.fromisoformat(rights["expires_at"]) <= datetime.now(timezone.utc))):
         raise ProjectError("AUTH_DENIED")
@@ -62,11 +80,39 @@ def read_scope(workspace, pid, kind):
     return directory(workspace.store.root / pid / kind)
 
 
+def _text(value, encoding):
+    """先取 SQLite 文本的原始字节，避免驱动在返回记录前遇到坏编码而中断。"""
+    if value is None:
+        raise ProjectError("STATE_INCONSISTENT")
+    try:
+        return value.decode(encoding)
+    except UnicodeDecodeError as exc:
+        raise ProjectError("STATE_INCONSISTENT") from exc
+
+
+def _asset_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("资产登记含有重复字段")
+    return fields
+
+
 def _record(raw, pid, aid):
     """复核数据库里的资产记录，避免把坏数据当作授权或返回部分内容。"""
     try:
-        row = json.loads(raw)
+        if not isinstance(raw, str):
+            raise ValueError("资产登记须为文本")
+        row = json.loads(raw, object_pairs_hook=_asset_fields)
         validate(row, "asset")
+        # JSON Schema 的 integer 允许等值小数。逐项检查落盘时应保留的整数类型。
+        size = row["pixel_size"]
+        values = [row["byte_length"], size["width"], size["height"]]
+        if row["exif_orientation"] is not None:
+            values.append(row["exif_orientation"])
+        if row["origin"]["type"] == "run_output":
+            values.append(row["origin"]["attempt_no"])
+        if any(type(value) is not int for value in values):
+            raise ValueError("资产登记整数类型不符")
         if row["project_id"] != pid or row["asset_id"] != aid:
             raise ProjectError("SOURCE_MISMATCH")
         for name in ("expires_at", "revoked_at"):
@@ -131,17 +177,23 @@ class Archive:
     def list(self, pid):
         read_scope(self.ws, pid, "files")
         with self.ws.store.engine.connect() as db:
-            return [_record(row, pid, aid) for aid, row in db.exec_driver_sql(
-                "SELECT asset_id,record FROM assets WHERE project_id=? ORDER BY rowid DESC", (pid,))]
+            encoding = db.exec_driver_sql("PRAGMA encoding").scalar_one()
+            rows = db.exec_driver_sql(
+                "SELECT CASE WHEN typeof(asset_id)='text' THEN CAST(asset_id AS BLOB) END,"
+                " CASE WHEN typeof(record)='text' THEN CAST(record AS BLOB) END"
+                " FROM assets WHERE project_id=? ORDER BY rowid DESC", (pid,))
+            return [_record(_text(raw, encoding), pid, _text(aid, encoding)) for aid, raw in rows]
 
     def _get(self, db, pid, aid):
         if not re.fullmatch("ast_[a-f0-9]{24}", aid):
             raise ProjectError("REF_MISSING")
-        record = db.exec_driver_sql("SELECT record FROM assets WHERE project_id=? AND asset_id=?",
-                                    (pid, aid)).scalar()
-        if not record:
+        encoding = db.exec_driver_sql("PRAGMA encoding").scalar_one()
+        result = db.exec_driver_sql(
+            "SELECT CASE WHEN typeof(record)='text' THEN CAST(record AS BLOB) END"
+            " FROM assets WHERE project_id=? AND asset_id=?", (pid, aid)).one_or_none()
+        if result is None:
             raise ProjectError("REF_MISSING")
-        return _record(record, pid, aid)
+        return _record(_text(result[0], encoding), pid, aid)
 
     def read(self, pid, aid):
         folder = read_scope(self.ws, pid, "files")
@@ -155,6 +207,8 @@ class Archive:
         raw = path.read_bytes()
         if sha256(raw).hexdigest() != row["sha256"]:
             raise ProjectError("DIGEST_MISMATCH")
+        check_rights(row["rights"])
+        _check_image_metadata(BytesIO(raw), row)
         self.confirm_read(pid, aid, row)
         return row, raw
 

@@ -11,7 +11,7 @@ import stat
 from sqlalchemy.exc import SQLAlchemyError
 
 from packages.A.R16b.projects import ProjectError, Projects
-from .archive import _record, check_rights, read_scope
+from .archive import _check_image_metadata, _record, check_rights, read_scope
 
 
 def _check_file(path, row, unchanged):
@@ -33,6 +33,11 @@ def _check_file(path, row, unchanged):
             unchanged()
             check_rights(row["rights"])
             digest = file_digest(stream, "sha256").hexdigest()
+            if digest == row["sha256"]:
+                unchanged()
+                check_rights(row["rights"])
+                stream.seek(0)
+                _check_image_metadata(stream, row)
         after = path.lstat()
         if (not os.path.samestat(info, after) or after.st_nlink != 1
                 or (after.st_size, after.st_mtime_ns) != (info.st_size, info.st_mtime_ns)):
@@ -40,6 +45,8 @@ def _check_file(path, row, unchanged):
         if digest != row["sha256"]:
             return "DIGEST_MISMATCH"
     except ProjectError as exc:
+        if str(exc) == "SOURCE_MISMATCH":
+            return "INVALID_RECORD"
         if str(exc) != "AUTH_DENIED":
             raise
         return "AUTH_DENIED"
