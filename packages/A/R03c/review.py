@@ -12,6 +12,7 @@ from packages.A.R03a.recognize import _pixels
 from packages.A.R03b.markers import COLORS, validate
 
 SCHEMA = "marker-review-v1"
+DRAFT_SCHEMA = "marker-review-draft-v1"
 MAX_EVENTS = 512
 
 
@@ -27,12 +28,10 @@ def _checked(raw, layer, single_view):
     return fresh
 
 
-def review(raw, layer, response, *, single_view=False):
-    """只接受与当前候选全集绑定的完整记录。保留每次提交，不把记录当作人工真值。"""
-    source = _checked(raw, layer, single_view)
+def _history(source, response, schema):
     digest = _digest(source)
     if (type(response) is not dict or set(response) != {"schema", "image", "layer", "events"}
-            or response["schema"] != SCHEMA or response["image"] != source["image"]
+            or response["schema"] != schema or response["image"] != source["image"]
             or response["layer"] != digest or type(response["events"]) is not list
             or not 1 <= len(response["events"]) <= MAX_EVENTS):
         raise ValueError("回执来源、版本或条数错误")
@@ -53,20 +52,41 @@ def review(raw, layer, response, *, single_view=False):
                 or any(unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co") or c in "\u2028\u2029" for c in reason)):
             raise ValueError(f"第 {seq} 项需要 1 至 240 字的单行依据")
         history[key].append(event.copy())
+    return history, digest
+
+
+def review(raw, layer, response, *, single_view=False):
+    """只接受与当前候选全集绑定的完整记录。保留每次提交，不把记录当作人工真值。"""
+    source = _checked(raw, layer, single_view)
+    history, digest = _history(source, response, SCHEMA)
     if any(not records for records in history.values()):
         raise ValueError("仍有未处理候选")
-    rows = [dict(original=marker, history=history[key], final=history[key][-1].copy())
-            for key, marker in originals.items()]
+    rows = [dict(original=marker, history=history[marker["id"]], final=history[marker["id"]][-1].copy())
+            for marker in source["markers"]]
     return dict(schema=SCHEMA, image=source["image"], layer=digest, method=source["method"],
                 view=source["view"], width=source["width"], height=source["height"],
                 event_count=len(response["events"]), adjudicated=False, items=rows)
 
 
 def page(raw, layer, *, single_view=False):
+    return _page(raw, _checked(raw, layer, single_view), [])
+
+
+def resume_page(raw, layer, draft, *, single_view=False):
+    """只重开有操作且仍可完成的草稿。未完成的记录不能用作确认清单。"""
     source = _checked(raw, layer, single_view)
+    history, _ = _history(source, draft, DRAFT_SCHEMA)
+    remaining = sum(not actions for actions in history.values())
+    if remaining == 0 or len(draft["events"]) + remaining > MAX_EVENTS:
+        raise ValueError("需要尚未完成且可继续记录的草稿")
+    return _page(raw, source, draft["events"])
+
+
+def _page(raw, source, events):
     png = BytesIO()
     Image.fromarray(_pixels(raw)).save(png, "PNG")
-    data = dict(schema=SCHEMA, layer=_digest(source), image=source["image"],
+    data = dict(schema=SCHEMA, draft_schema=DRAFT_SCHEMA, events=events,
+                layer=_digest(source), image=source["image"],
                 view=source["view"], markers=source["markers"], colors=COLORS,
                 max_events=MAX_EVENTS, png=b64encode(png.getvalue()).decode("ascii"))
     template = Path(__file__).with_name("review.html").read_text(encoding="utf-8")

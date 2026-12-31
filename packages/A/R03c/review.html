@@ -10,9 +10,9 @@ header{display:flex;align-items:center;justify-content:space-between;background:
 main{max-width:1450px;margin:24px auto;display:grid;gap:20px;grid-template-columns:minmax(0,1fr) minmax(310px,355px);padding:0 3%}
 section,aside{background:white;border:1px solid #dce2df;padding:20px;border-radius:12px;min-width:0}
 section{align-self:start}h1{font-size:21px;margin:0 0 10px}h2{font-size:16px;margin:18px 0 6px}
-button,input,select{border:1px solid #b0c6c4;border-radius:7px;font:inherit;padding:8px;color:inherit;background:white;max-width:100%}
+button,input,textarea,select{border:1px solid #b0c6c4;border-radius:7px;font:inherit;padding:8px;color:inherit;background:white;max-width:100%}
 button{cursor:pointer}button:disabled{opacity:.48;cursor:default}button:hover:not(:disabled){border-color:#117b77}
-input,select,#save{width:100%;margin:4px 0 10px}#save{background:#116860;color:white;border:none;margin-top:18px}
+textarea{resize:vertical;overflow-wrap:anywhere}input,textarea,select,#draft,#save{width:100%;margin:4px 0 10px}#save{background:#116860;color:white;border:none;margin-top:4px}#draft{margin-top:16px;color:#145b59}
 .row{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap}
 #viewport{overflow:auto;max-height:66vh;border:1px solid #ccd8d7;background:#f5f7f7;margin:12px 0}
 canvas{display:block;width:100%;cursor:crosshair}#log{overflow-wrap:anywhere;white-space:pre-wrap;max-height:190px;overflow:auto}
@@ -28,16 +28,25 @@ small,#box{color:#506767}#notice{color:#874219;margin-top:10px}#source{font-weig
 </section>
 <aside>
 <h1>人工复核</h1>
-<small>仅供盲标结束后使用。未导出前请勿关闭，页面不会自动保存。</small>
+<small>仅供盲标结束后使用。请在导出后核对保存的文件。页面不会自动保存。</small>
 <label for="pick"><h2>候选列表</h2></label><select id="pick"></select>
 <div id="source"></div><div id="box"></div>
 <h2>本次操作</h2>
 <label for="value">改写目标（仅用于改写）</label><select id="value"></select>
-<label for="reason">判断依据</label><input id="reason" maxlength="240" autocomplete="off" placeholder="简述图中可见证据">
+<label for="reason">判断依据（单行，1–240 字）</label>
+<textarea id="reason" rows="2" autocomplete="off" placeholder="简述图中可见证据"></textarea>
 <div class="row"><button id="accept">接受原值</button><button id="change">改写</button><button id="reject">驳回</button></div>
 <div id="notice" role="status"></div>
 <h2>当前项的历次记录</h2><div id="log"></div>
+<button disabled id="draft">导出进度草稿</button>
+<small>草稿只含已记录的操作。完成全部候选后，请导出完整记录。</small>
 <button disabled id="save">导出完整操作记录</button>
+<div id="verify" hidden>
+<label for="copy">核对刚保存的 JSON</label>
+<input id="copy" type="file" accept=".json,application/json">
+<small>仅在本页逐字节核对，不上传、不导入。核对前请勿关闭本页。</small>
+</div>
+<div id="checked" role="status"></div>
 <small>导出后仍需从原图核对回执。此处只修订类型，不改原图和位置。</small>
 </aside>
 </main>
@@ -45,10 +54,10 @@ small,#box{color:#506767}#notice{color:#874219;margin-top:10px}#source{font-weig
 "use strict";
 const data=/*RECORD*/;
 const byId=id=>document.getElementById(id);
-const marks=data.markers, events=[], latest=new Map(), image=new Image();
+const marks=data.markers, events=data.events, latest=new Map(events.map(e=>[e.id,e])), image=new Image();
 const canvas=byId("canvas"), ctx=canvas.getContext("2d"), pick=byId("pick");
 let index=0, full=false, ready=false, dirty=false;
-window.addEventListener("beforeunload",e=>{if(dirty){e.preventDefault();e.returnValue=true;}});
+window.addEventListener("beforeunload",e=>{if(dirty||byId("reason").value){e.preventDefault();e.returnValue=true;}});
 const label=i=>String(i+1).padStart(2,"0")+" · "+marks[i].candidate;
 function draw(){
   if(!ready)return;
@@ -73,6 +82,7 @@ function show(i){
   byId("value").replaceChildren(...Object.keys(data.colors).filter(k=>k!==m.candidate).map(k=>new Option(k,k)));
   byId("progress").textContent=latest.size+" / "+marks.length+" 项";
   byId("log").textContent=events.filter(e=>e.id===m.id).map(e=>"#"+e.seq+" "+e.action+" · "+(e.value||"不保留")+"　"+e.reason).join("\n")||"尚未处理";
+  byId("draft").disabled=!events.length||latest.size===marks.length||!ready;
   byId("save").disabled=latest.size!==marks.length||!ready;
   byId("reason").value="";
   byId("notice").textContent="";
@@ -83,9 +93,14 @@ function show(i){
   }
 }
 function record(action){
-  const m=marks[index], reason=byId("reason").value.trim();
+  const m=marks[index], reason=byId("reason").value;
   if(!ready)return;
-  if(!reason||/[\p{Cc}\p{Cf}\p{Cs}\p{Co}\u2028\u2029]/u.test(reason)){byId("notice").textContent="请填写有效的单行依据。";return;}
+  // 原生 maxlength 按 UTF-16 码元截断输入。按码点核对原文，与回放端一致。
+  let count=0;
+  for(const ch of reason){
+    if(++count>240){byId("notice").textContent="依据超过 240 字，请缩短后再记录。";return;}
+  }
+  if(!reason.trim()||/[\p{Cc}\p{Cf}\p{Cs}\p{Co}\u2028\u2029]/u.test(reason)){byId("notice").textContent="请填写有效的单行依据。";return;}
   const remaining=marks.length-latest.size;
   if(events.length+remaining+(latest.has(m.id)?1:0)>data.max_events){
     byId("notice").textContent="修订次数达到上限，请先完成未处理项。";return;
@@ -93,6 +108,7 @@ function record(action){
   const value=action==="接受"?m.candidate:action==="改写"?byId("value").value:null;
   const event={seq:events.length+1,id:m.id,action,value,reason};
   dirty=true;events.push(event);latest.set(m.id,event);
+  resetCopy();
   const next=marks.findIndex(k=>!latest.has(k.id));
   show(next===-1?index:next);
   byId("notice").textContent="已记录第 "+event.seq+" 次操作。";
@@ -104,7 +120,16 @@ byId("zoom").onclick=()=>{
   full=!full; canvas.style.width=full?canvas.width+"px":"100%";
   byId("zoom").textContent=full?"适应窗口":"原始尺寸"; draw();
 };
-pick.onchange=()=>show(Number(pick.value));
+function hasPendingReason(){
+  if(!byId("reason").value)return false;
+  byId("notice").textContent="还有未记录的依据，请先记录本次操作或清空输入。";
+  return true;
+}
+function selectMarker(i){
+  if(hasPendingReason()){pick.value=String(index);return;}
+  show(i);
+}
+pick.onchange=()=>selectMarker(Number(pick.value));
 canvas.onclick=e=>{
   const rect=canvas.getBoundingClientRect();
   const x=(e.clientX-rect.left)*canvas.width/rect.width, y=(e.clientY-rect.top)*canvas.height/rect.height;
@@ -112,19 +137,62 @@ canvas.onclick=e=>{
   marks.forEach((m,i)=>{const [l,t,r,b]=m.box, a=(r-l)*(b-t);
     if(l<=x&&x<r&&t<=y&&y<b&&a<area){best=i;area=a;}
   });
-  if(best>=0)show(best);
+  if(best>=0)selectMarker(best);
 };
-byId("save").onclick=()=>{
-  if(latest.size!==marks.length||!ready)return;
-  const payload=JSON.stringify({schema:data.schema,image:data.image,layer:data.layer,events},null,2);
+// 点击下载并不表示浏览器已保存。每次改动或重新导出都让上一次核对失效。
+let pending=null;
+const copy=byId("copy"), checked=byId("checked");
+function resetCopy(){
+  pending=null;
+  copy.value="";
+  copy.disabled=false;
+  byId("verify").hidden=true;
+  checked.textContent="";
+}
+copy.onchange=async()=>{
+  const request=pending, file=copy.files[0];
+  copy.value="";
+  if(!request||!file||copy.disabled)return;
+  copy.disabled=true;
+  checked.textContent="正在核对本地文件…";
+  try{
+    if(file.size!==request.bytes.length)throw Error();
+    const bytes=new Uint8Array(await file.arrayBuffer());
+    if(request!==pending)return;
+    if(bytes.length!==request.bytes.length||bytes.some((val,i)=>val!==request.bytes[i]))throw Error();
+    dirty=false;
+    resetCopy();
+    byId("notice").textContent="";
+    checked.textContent="所选文件与本次导出的"+request.kind+"一致，已核对 "+events.length+" 次操作。";
+  }catch{
+    if(request===pending)checked.textContent="未能核对，请选择本次导出的原文件，或重新导出。";
+  }finally{
+    if(request===pending)copy.disabled=false;
+  }
+};
+function download(partial){
+  const complete=latest.size===marks.length;
+  if(!ready||!events.length||(partial?complete:!complete))return;
+  if(hasPendingReason())return;
+  const schema=partial?data.draft_schema:data.schema;
+  const payload=JSON.stringify({schema,image:data.image,layer:data.layer,events},null,2);
   const url=URL.createObjectURL(new Blob([payload],{type:"application/json"}));
-  const link=document.createElement("a");link.href=url;link.download="review-"+data.layer.slice(0,12)+".json";
-  link.click();dirty=false;byId("notice").textContent="已请求导出，关闭前请确认文件已保存。";setTimeout(()=>URL.revokeObjectURL(url),30000);
-};
+  const link=document.createElement("a");link.href=url;
+  link.download=(partial?"review-draft-":"review-")+data.layer.slice(0,12)+".json";
+  resetCopy();
+  pending={bytes:new TextEncoder().encode(payload),kind:partial?"草稿":"完整记录"};
+  byId("verify").hidden=false;
+  link.click();
+  byId("notice").textContent="已请求导出。请选择刚保存的文件核对。";
+  setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
+byId("draft").onclick=()=>download(true);
+byId("save").onclick=()=>download(false);
 image.onload=()=>{
   canvas.width=image.naturalWidth; canvas.height=image.naturalHeight;ready=true;
   byId("view").textContent=data.view+"　"+canvas.width+" × "+canvas.height+" px";
-  show(0);
+  show(marks.findIndex(m=>!latest.has(m.id)));
+  if(events.length)byId("notice").textContent="已恢复 "+events.length+" 次操作，当前为首个未处理项。";
 };
 image.onerror=()=>{byId("notice").textContent="原图无法显示，停止复核。";};
 window.addEventListener("resize",draw);

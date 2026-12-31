@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 from packages.A.R03a.__main__ import read_image
-from .review import page, review
+from .review import page, resume_page, review
 
 
 def _unique(pairs):
@@ -31,7 +31,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="R03c 本机校对（非盲标）")
     parser.add_argument("--single-view", action="store_true", required=True,
                         help="已经人工确认单幅且独立盲标已结束")
-    parser.add_argument("--receipt", type=Path, help="重放该回执并导出最终 JSON")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--resume", type=Path, help="从未完成的校对草稿恢复到新页面")
+    mode.add_argument("--receipt", type=Path, help="重放该回执并导出最终 JSON")
     for name in ("image", "layer", "output"):
         parser.add_argument(name, type=Path)
     args = parser.parse_args(argv)
@@ -40,7 +42,11 @@ def main(argv=None):
         raw, layer = read_image(args.image), read_json(args.layer)
         if args.receipt is None:
             stage = "核对候选（请排除弃判、原图或版本不符）"
-            result = page(raw, layer, single_view=args.single_view)
+            if args.resume is None:
+                result = page(raw, layer, single_view=args.single_view)
+            else:
+                stage = "恢复校对草稿（请核对原图、候选和未完成的操作记录）"
+                result = resume_page(raw, layer, read_json(args.resume), single_view=args.single_view)
             suffix = ".html"
         else:
             stage = "回放记录（请核对来源、顺序、动作和漏项）"
