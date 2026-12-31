@@ -2,7 +2,7 @@
 """在 Rhino 中生成自制住宅，导出透视和平行两张视口图及说明。
 
 只能在空白文档里运行，步骤见 Export.md。写法兼容 Rhino 7 的 IronPython 2.7 和 Rhino 8、9 的 Python 3。
-尚未在真实 Rhino 中运行过。
+真实宿主的运行情况见 Export.md。
 """
 import datetime
 import hashlib
@@ -15,7 +15,7 @@ import Rhino
 import System
 import System.Drawing
 
-TOOL = {"name": "archflow-export-rhino", "version": "0.1"}
+TOOL = {"name": "archflow-export-rhino", "version": "0.2"}
 # 自制住宅，毫米，每项为一个长方体的两个对角。门洞在南墙 x 2700 到 3600，左右不对称
 BOXES = [
     ((0, 0, 0), (2700, 200, 5800)), ((3600, 0, 0), (11400, 200, 5800)), ((2700, 0, 2100), (3600, 200, 5800)),
@@ -112,6 +112,8 @@ def run(folder):
     model_sha256 = digest(model)
     batch = datetime.datetime.utcnow().strftime("RH-%Y%m%dT%H%M%SZ")
     viewport.DisplayMode = mode
+    # 下面按显示模式截图的接口没有网格和坐标轴开关，所以在视口上关掉
+    viewport.ConstructionGridVisible = viewport.ConstructionAxesVisible = viewport.WorldAxesVisible = False
 
     registrations = {"files": {"house.3dm": model_sha256}}
     for name, kind, view_type in VIEWS:
@@ -119,10 +121,8 @@ def run(folder):
         view.Redraw()
         shown = [viewport.WorldToClient(point(p)) for _, p in POINTS]
         require(all(0 <= p.X <= size.Width and 0 <= p.Y <= size.Height for p in shown), u"有定位点落在图外")
-        capture = Rhino.Display.ViewCapture()
-        capture.Width, capture.Height = size.Width, size.Height  # 与视口同尺寸，避免视锥改变
-        capture.DrawAxes = capture.DrawGrid = capture.DrawGridAxes = capture.TransparentBackground = False
-        bitmap = capture.CaptureToBitmap(view)
+        # 必须显式传入 mode。冷启动时 ViewCapture 和不带 mode 的重载即使等重绘也会出线框
+        bitmap = view.CaptureToBitmap(size, mode)  # 与视口同尺寸，避免视锥改变
         require(bitmap is not None, u"截图失败")
         image = os.path.join(folder, name + ".png")
         bitmap.Save(image, System.Drawing.Imaging.ImageFormat.Png)

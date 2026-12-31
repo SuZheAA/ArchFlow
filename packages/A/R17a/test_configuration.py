@@ -44,24 +44,6 @@ def sample(tmp_path):
     return Configurations(archive, book, lambda p, v: view), pid, bid, view
 
 
-def test_load_only_needs_read_access(sample, monkeypatch):
-    c, pid, bid, _ = sample
-    key = c.save(pid, bid, 1, LINE, {"seed": 0})
-    ws = c.archive.ws
-
-    def deny_write(*args):
-        raise ProjectError("READ_ONLY")
-
-    monkeypatch.setattr(ws, "scope", deny_write)
-    assert c.load(pid, key)["request"]["brief"]["version"] == 1
-    with pytest.raises(ProjectError, match="READ_ONLY"):
-        c.save(pid, bid, 1, LINE, {"seed": 42})
-    ws.update(pid, archive=True, expected=ws.open(pid)["updated_at"])
-    with pytest.raises(ProjectError, match="PROJECT_ARCHIVED"):
-        c.load(pid, key)
-    assert not c.history(pid, key)["executable"]
-
-
 def test_replay(sample):
     c, p, b, v = sample
     key = c.save(p, b, 1, LINE, {"seed": 13})

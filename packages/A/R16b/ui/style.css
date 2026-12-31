@@ -3,8 +3,6 @@ body{background:#f7f7f2;color:#173932;margin:0;font:15px "Segoe UI","Microsoft Y
 main{width:min(94%,1040px);margin:auto}
 header,.intro,nav,form{display:flex;align-items:center;gap:14px}
 header{border-bottom:1px solid #ccd6d0;height:86px}
-aside.studio{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:18px 22px;margin-top:24px;background:#e7f0e9;border-left:4px solid #185947}
-aside.studio p{font-size:14px;margin:4px 0 0}
 header b{font-size:26px;letter-spacing:-1px}header small{margin-left:auto}
 .intro{justify-content:space-between}h1{font-size:38px;margin:36px 0 24px}h2{overflow-wrap:anywhere;font-size:28px}
 input,button{font:inherit;padding:11px 16px;border:1px solid #b7c6bd;border-radius:6px;background:white;color:inherit}

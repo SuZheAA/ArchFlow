@@ -1,11 +1,8 @@
 """本机单用户路由。项目号随请求携带，不维护全局当前项目。"""
-import sqlite3
-
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy.exc import OperationalError
 
 from .projects import ProjectError, Projects
 
@@ -25,18 +22,6 @@ class Change(BaseModel):
 def install(app, store, principal, *, archive_guard=None):
     workspace = store.for_owner(principal)
     api = APIRouter(prefix="/api/projects")
-
-    @app.exception_handler(sqlite3.OperationalError)
-    @app.exception_handler(OperationalError)
-    async def database_error(request: Request, exc):
-        error = exc.orig if isinstance(exc, OperationalError) else exc
-        # 扩展错误码低 8 位为 SQLite 主错误码。不要依赖驱动的本地化报错文字。
-        if isinstance(error, sqlite3.OperationalError):
-            code = getattr(error, "sqlite_errorcode", 0) & 255
-            if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                return JSONResponse({"detail": "DATABASE_BUSY"}, status_code=503,
-                                    headers={"Cache-Control": "no-store"})
-        raise exc
 
     @app.exception_handler(ProjectError)
     async def rejected(request: Request, exc: ProjectError):

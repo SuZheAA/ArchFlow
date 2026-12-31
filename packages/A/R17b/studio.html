@@ -13,7 +13,7 @@
 <main>
 <section class="bar">
 <h1>制作图像校样</h1>
-<label>视图与提示版本 <select id="source" disabled></select></label>
+<label>已登记视图 <select id="source" disabled></select></label>
 <button id="reload" disabled>重新核对</button>
 </section>
 <p>本机模拟只检查图像、配置和任务流程，不解析提示语义，不调用生成模型。</p>
@@ -25,121 +25,14 @@
 <form id="edit">
 <h2>本次配置</h2>
 <p id="meta"></p><div id="prompt"></div>
-<small id="seedNotice">修改种子或切换配置会清空未保存的理由和评语，请先保存取舍。</small>
-<label>随机种子 <input aria-describedby="seedNotice" id="seed" required type="number" min="0" max="4294967295" step="1" disabled></label>
+<label>随机种子 <input id="seed" required type="number" min="0" max="4294967295" step="1" disabled></label>
 <label><input id="confirm" type="checkbox" required disabled> 已核对原图、提示与种子，允许在本机写入模拟任务</label>
 <button type="submit" id="submit" disabled>制作校样</button>
-<small>同一配置重复提交会打开已有任务。失败后可在结果页查看原因，仅允许重试标记为可重试的任务。</small>
+<small>同一配置重复提交会打开已有任务。失败后可在结果页查看原因并重试。</small>
 <p role="status" id="note"></p>
-<details id="recovery" hidden>
-<summary>核对运行记录</summary>
-<p>运行中不代表已中断。先确认执行器已退出、没有进程写回并备份项目库。状态不明请勿操作。</p>
-<code id="ids"></code>
-</details>
 <a id="open" hidden>查看原图与校样</a>
 </form>
 </section>
-<details id="lengthPanel" hidden>
-<summary>核对 SDXL 提示长度</summary>
-<p>按当前文字逐段累计计数，两套上限各为 77，含起止符。本机检查不截断文字，不提交任务，也不改变模拟校样。</p>
-<button type="button" id="measureLengths" disabled>计算两套长度</button>
-<p id="lengthStatus" role="status"></p>
-<table id="lengthTable" hidden>
-<caption>从开头到各段的累计词元数</caption>
-<thead><tr><th scope="col">字段</th><th scope="col">第一套</th><th scope="col">第二套</th></tr></thead>
-<tbody id="lengthRows"></tbody>
-</table>
-</details>
-<details id="planPanel" hidden>
-<summary>核对 SDXL 图生图草案</summary>
-<p>按已登记的视图、提示与种子复算。草案只核对参数和文字，核对图像须另行点击。全程不运行模型。这里的参数不会用于模拟校样。</p>
-<form id="planForm" autocomplete="off">
-<fieldset id="planInputs" disabled>
-<legend>首轮图生图 · 无条件图</legend>
-<label>重绘强度<input id="strength" type="number" min="0" max="1" step="any" required value="0.6"></label>
-<label>步数<input id="steps" type="number" min="1" max="100" step="1" placeholder="默认 20"></label>
-<label>引导系数<input id="draftGuidance" type="number" min="0" max="20" step="any" placeholder="默认 5"></label>
-<button id="checkPlan">核对草案</button>
-</fieldset>
-<fieldset id="restoreInputs" disabled>
-<legend>重新核对以前的参数</legend>
-<label>粘贴同一视图与提示版本的参数记录或边缘配对记录
-<textarea id="priorPlan" rows="2" spellcheck="false" autocomplete="off"></textarea></label>
-<button type="button" id="restorePlan">核对并恢复参数</button>
-</fieldset>
-<p id="planStatus" role="status"></p>
-<div id="planResult" hidden>
-<p id="planSettings"></p>
-<small>请求摘要</small><code id="planRequest"></code>
-<small>草案摘要 · 含来源及版本</small><code id="planDigest"></code>
-<label>参数记录 · 可全选复制到本机，勿外发
-<textarea id="savedPlan" rows="4" readonly spellcheck="false"></textarea></label>
-<div id="cpuPanel" hidden>
-<button type="button" id="checkInputs">用本机 CPU 核对图像与时间步</button>
-<p id="cpuStatus" role="status"></p>
-<div id="cpuDetails" hidden>
-<small>张量摘要</small><code id="cpuTensor"></code>
-<small>输入核对回执</small><code id="cpuDigest"></code>
-</div>
-</div>
-<small>页面不自动保存。下次请选择同一视图和提示版本，使用登记种子后再粘贴。记录不含图片、提示正文或访问令牌。</small>
-</div>
-</form>
-</details>
-<details id="edgePanel">
-<summary>核对边缘条件 <small>按标准图计算 · 仅预览</small></summary>
-<p>选择阈值，检查轮廓是否与建筑对齐。红线表示检测到的边缘。预览只在本机计算，不会写入校样、任务或版本。</p>
-<form id="edges" autocomplete="off">
-<fieldset id="edgeInputs" disabled>
-<legend>Canny 边缘检测</legend>
-<label>低阈值 <input id="edgeLow" type="number" min="0" max="32766" step="1" required value="100"></label>
-<label>高阈值 <input id="edgeHigh" type="number" min="1" max="32767" step="1" required value="200"></label>
-<label>显示方式 <select id="edgeMode"><option value="overlay">红线叠显</option><option value="edges">黑底白线</option></select></label>
-<button type="submit">计算预览</button>
-</fieldset>
-<small>低阈值须小于高阈值。技术验证的固定值为 100 和 200。调整仅用于检查轮廓。</small>
-<output id="edgeStatus" role="status"></output>
-</form>
-<figure id="edgeResult" hidden>
-<figcaption><span id="edgeLabel"></span><button id="edgeZoom" type="button" aria-pressed="false">放大查看</button></figcaption>
-<div id="edgeFrame"><img id="edgeImage" alt="标准图上的边缘预览"></div>
-<details id="edgeProof"><summary>黑底白线图 SHA-256</summary><code id="edgeHash"></code></details>
-</figure>
-<div id="controlPanel" hidden>
-<p>先在上方核对 SDXL 草案及 CPU 输入，再计算有边缘的预览。两者齐备后可检查这张图的条件张量。</p>
-<button type="button" id="checkControl" disabled>核对 ControlNet 边缘输入</button>
-<p id="controlStatus" role="status"></p>
-<div id="controlDetails" hidden>
-<small>条件张量摘要</small><code id="controlTensor"></code>
-<small>配对核对回执</small><code id="controlDigest"></code>
-<label>边缘配对记录，复制后仅在本机保留
-<textarea id="savedControl" rows="5" readonly spellcheck="false" autocomplete="off"></textarea></label>
-<p>下次将整行粘贴到上方「重新核对以前的参数」。恢复参数后仍须重新计算和核对，记录本身不能授权、生成或提供图像。</p>
-</div>
-</div>
-</details>
-<form id="revision" hidden autocomplete="off">
-<h2>保存模拟版本</h2>
-<p>请先在新标签页查看校样。版本只记录本机模拟结果和取舍，不会重新生成。父版用于追溯设计，不改变模型输入。</p>
-<fieldset id="fields" disabled>
-<legend id="candidate"></legend>
-<div class="choices">
-<label>设计父版 <select id="parent" aria-describedby="parentId"><option value="">无 · 新建分支起点</option></select></label>
-<label>本次取舍 <select id="decision" required>
-<option value="">请选择</option><option value="keep">保留</option>
-<option value="revise">修改</option><option value="reject">舍弃</option>
-</select></label>
-</div>
-<code id="parentId"></code>
-<label>理由 <input id="reason" aria-describedby="validation" type="text" maxlength="1000" required></label>
-<label>评语 <input id="comment" aria-describedby="validation" type="text" maxlength="1000" required></label>
-<p id="validation" role="alert"></p>
-<label><input id="approve" type="checkbox" required> 已核对本次尝试，同意将取舍、理由和评语写入独立模拟库</label>
-<button id="save" type="submit" disabled>保存版本</button>
-</fieldset>
-<p id="receipt" role="status"></p>
-<a id="reopen" target="_blank" rel="noopener" hidden>只读查看已存版本</a>
-</form>
 </main>
 </body>
 </html>

@@ -1,6 +1,6 @@
 # R04a · Rhino 导图适配（含 R04a/b 共用核验）
 
-状态：B 线离线实现，已随 #41 合入 main，A 线在 Windows 复算通过。**没有运行过 Rhino，不是 R04a 的宿主验收。**
+状态：B 线离线实现，已随 #41 合入 main，A 线在 Windows 复算通过。**离线部分不运行 Rhino，不是 R04a 的宿主验收。**导出脚本的宿主运行情况见 [Export.md](Export.md)。
 
 对应条款 W78-04、用例 UC04。基线 main `revision`，契约 [IF 1.0.1](../../../contracts/v1/README.md)，未改动契约和 A 线文件。
 
