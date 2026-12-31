@@ -131,3 +131,106 @@ def test_resume_cli_requires_selected_record(tmp_path, monkeypatch, capsys):
             c.headers.update(dict(AUTH, **{"X-Preview": token}))
             assert (await c.get(SOURCE + "0")).json()["parents"] == [{"version": second, "seed": 0}]
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("condition", ["revoked", "expired"])
+def test_source_window_parent(tmp_path, monkeypatch, condition):
+    from datetime import datetime, timezone
+    from packages.A.R16c import archive
+    from packages.A.R17b import studio_versions
+
+    # 测试库的输出登记和任务快照需在同一事务中使用相同的有效期。
+    if condition == "expired":
+        from packages.A.R04c.workflow import _BoundJobs
+        store = _BoundJobs._store_output
+
+        def expiring(self, db, run, png):
+            output, result = store(self, db, run, png)
+            end = "2030-01-01T00:00:00Z"
+            output["rights"]["expires_at"] = end
+            changed = db.exec_driver_sql(
+                "UPDATE assets SET record=json_set(record,'$.rights.expires_at',?) "
+                "WHERE project_id=? AND asset_id=?", (end, run["project_id"], output["asset_id"]))
+            assert changed.rowcount == 1
+            return output, result
+        monkeypatch.setattr(_BoundJobs, "_store_output", expiring)
+
+    flow, pid, key, _, last = initial(tmp_path)
+    other = ready(flow, pid, "RH-O")[2]
+    app = resumed(flow, pid, [key, other], [(key, last)])
+    asset = History(flow).trace(pid, last)[0]["candidate"]["asset_id"]
+    if condition == "expired":
+        assert flow.archive.read(pid, asset)[0]["rights"]["expires_at"] == "2030-01-01T00:00:00Z"
+    original = studio_versions.Version.restore
+    done = []
+
+    class Expired(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2030, 1, 1, tzinfo=timezone.utc).astimezone(tz)
+
+    def after_restore(self):
+        result = original(self)
+        if not done:
+            if condition == "expired":
+                monkeypatch.setattr(archive, "datetime", Expired)
+            else:
+                flow.archive.revoke(pid, asset)
+            done.append(True)
+        return result
+
+    async def check():
+        async with client(app) as c:
+            c.headers.update(AUTH)
+            assert (await c.get(SOURCE+"0")).json()["parents"][0]["version"] == last
+            monkeypatch.setattr(studio_versions.Version, "restore", after_restore)
+            response = await c.get(SOURCE+"0")
+            assert done == [True] and response.status_code == 409 and not response.content
+            assert (await c.get(SOURCE+"0")).status_code == 409
+            assert (await c.get(SOURCE+"1")).status_code == 200
+    asyncio.run(check())
+
+
+def test_recheck_parent_config_during_later_choice(tmp_path, monkeypatch):
+    from packages.A.R17b.studio_versions import Version
+
+    flow, pid, key, first, _ = initial(tmp_path)
+    ws = flow.archive.ws
+    original = Version.restore
+
+    async def check():
+        async with client(enabled(flow, pid, key)) as c:
+            c.headers.update(AUTH)
+            item = (await c.post(SUBMIT, json=body(key, 57))).json()
+            earlier = (await c.post(SAVE, json=decision(item))).json()["version"]
+
+        path = ws.scope(pid, "tasks") / (item["configuration"] + ".json")
+        data = path.read_bytes()
+        changed = []
+
+        def during_second(view):
+            if view.version == first and not changed:
+                path.write_bytes(data[:-1] + b" ")
+                changed.append(True)
+            return original(view)
+
+        app = resumed(flow, pid, [key], [(key, earlier), (key, first)])
+        async with client(app) as c:
+            c.headers.update(AUTH)
+            url = SOURCE + "0"
+            expected = (await c.get(url)).json()
+            assert [p["seed"] for p in expected["parents"]] == [57, 0]
+            try:
+                with monkeypatch.context() as m:
+                    m.setattr(Version, "restore", during_second)
+                    reply = await c.get(url)
+                assert changed == [True]
+                assert reply.status_code == 409 and not reply.content
+            finally:
+                path.write_bytes(data)
+            assert (await c.get(url)).json() == expected
+
+    try:
+        asyncio.run(check())
+    finally:
+        ws.store.engine.dispose()

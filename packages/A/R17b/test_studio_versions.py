@@ -1,5 +1,6 @@
 """校样结果写入版本只在明确启用的独立模拟库内可用。"""
 import asyncio
+import json
 
 import pytest
 
@@ -112,6 +113,92 @@ def test_session_scope_and_validation(tmp_path):
     asyncio.run(check())
 
 
+def test_lost_receipt_is_read_only_and_session_bound(tmp_path, monkeypatch):
+    flow, pid, _, key, off = case(tmp_path)
+    flow.archive.ws.store.migrate(extensions=MIGRATIONS)
+    history = History(flow)
+    lookup = "/api/studio/save-receipt"
+    ticket = {"operation": "e1" * 16}
+
+    def unexpected(*a, **kw):
+        raise AssertionError("查回执不可重写或重跑")
+
+    async def check():
+        async with client(off) as c:
+            c.headers.update(AUTH)
+            assert (await c.post(lookup, json=ticket)).status_code == 404
+        async with client(enabled(flow, pid, key)) as c:
+            c.headers.update(AUTH)
+            assert (await c.post(lookup, json=ticket)).status_code == 409
+            parent = (await c.post(SUBMIT, json=body(key))).json()
+            base = (await c.post(SAVE, json=decision(parent))).json()
+            row = (await c.post(SUBMIT, json=dict(body(key), seed=333))).json()
+            data = decision(row, parent=base["version"], comment="不向查核响应输出", **ticket)
+            bad = await c.post(SAVE, json=dict(data, operation="z"))
+            assert bad.status_code == 422 and not bad.content
+            result = (await c.post(SAVE, json=data)).json()
+            assert result["operation"] == ticket["operation"]
+            assert result["version"] != base["version"]
+            assert set(result) == {"project", "version", "slot", "simulated", "operation"}
+            before = history.tree(pid)
+            assert len(before) == 2
+            with monkeypatch.context() as m:
+                for obj, name in ((History, "save"), (flow, "submit"), (flow, "retry"), (flow, "execute")):
+                    m.setattr(obj, name, unexpected)
+                for headers in ({"Origin": "null"}, {"X-Preview": "wrong"}):
+                    assert (await c.post(lookup, json=ticket, headers=headers)).status_code == 403
+                for invalid in ({}, {"operation": "A" * 32}, dict(ticket, reason="不回显")):
+                    response = await c.post(lookup, json=invalid)
+                    assert response.status_code == 422 and not response.content
+                assert (await c.post(lookup, json={"operation": "00"*16})).status_code == 409
+                count = (await c.get("/api/count")).json()
+                assert (await c.post(SAVE, json=data)).json() == result
+                assert (await c.post(SAVE, json=dict(data, comment="变更"))).status_code == 409
+                for _ in range(2):
+                    receipt = await c.post(lookup, json=ticket)
+                    assert receipt.headers["cache-control"] == "no-store"
+                    assert receipt.json() == result
+                assert (await c.get("/api/count")).json() == count
+                assert history.tree(pid) == before
+                ancestor = Version(flow, pid, base["version"]).restore()["chain"][0]
+                flow.archive.revoke(pid, ancestor["candidate"]["asset_id"])
+                denied = await c.post(lookup, json=ticket)
+                assert denied.status_code == 409 and not denied.content
+                assert (await c.post(SAVE, json=data)).status_code == 409
+        async with client(enabled(flow, pid, key)) as fresh:
+            fresh.headers.update(AUTH)
+            assert (await fresh.post(lookup, json=ticket)).status_code == 409
+    asyncio.run(check())
+
+
+def test_receipt_after_post_commit_read_error(tmp_path, monkeypatch):
+    flow, pid, _, key, _ = case(tmp_path)
+    flow.archive.ws.store.migrate(extensions=MIGRATIONS)
+    history = History(flow)
+    ticket = {"operation": "11" * 16}
+
+    def unavailable(*a, **kw):
+        raise OSError("test")
+
+    async def check():
+        async with client(enabled(flow, pid, key)) as c:
+            c.headers.update(AUTH)
+            row = (await c.post(SUBMIT, json=body(key))).json()
+            with monkeypatch.context() as m:
+                m.setattr(Version, "restore", unavailable)
+                assert (await c.post(SAVE, json=decision(row, **ticket))).status_code == 503
+                assert (await c.get("/api/count")).json() == 1
+            before = history.tree(pid)
+            assert len(before) == 1
+            monkeypatch.setattr(History, "save", unavailable)
+            receipt = await c.post("/api/studio/save-receipt", json=ticket)
+            assert receipt.status_code == 200
+            assert receipt.json()["version"] == before[0]["version_id"]
+            assert (await c.get("/api/count")).json() == 2
+            assert history.tree(pid) == before
+    asyncio.run(check())
+
+
 def test_retry_requires_new_success_confirmation(tmp_path, monkeypatch):
     flow, pid, _, key, _ = case(tmp_path)
     flow.archive.ws.store.migrate(extensions=MIGRATIONS)
@@ -132,4 +219,45 @@ def test_retry_requires_new_success_confirmation(tmp_path, monkeypatch):
             success = (await c.post(SUBMIT, json=body(key))).json()
             assert success["can_save"] and success["attempt"] == 2
             assert (await c.post(SAVE, json=decision(success))).status_code == 200
+    asyncio.run(check())
+
+
+async def duplicate(c, path, data, field, first):
+    # 同一字段的两个拼法。后一个值独立提交时有效。
+    prefix = '{"' + field[:-1] + '\\u%04x": ' % ord(field[-1]) + json.dumps(first) + ', '
+    raw = prefix + json.dumps(data, ensure_ascii=False)[1:]
+    result = await c.post(path, content=raw.encode(), headers={"Content-Type": "application/json"})
+    assert result.status_code == 422 and not result.content
+
+
+@pytest.mark.parametrize("path", [SUBMIT, SAVE, "/api/studio/save-receipt"])
+def test_duplicate_fields_never_grant_confirmation_or_receipt(tmp_path, path):
+    flow, pid, _, key, _ = case(tmp_path)
+    flow.archive.ws.store.migrate(extensions=MIGRATIONS)
+    history = History(flow)
+    ticket = {"operation": "e1" * 16}
+
+    async def check():
+        async with client(enabled(flow, pid, key)) as c:
+            c.headers.update(AUTH)
+            if path == SUBMIT:
+                for field, first in (("confirmed", False), ("seed", 7), ("source", 0)):
+                    await duplicate(c, path, body(key), field, first)
+                assert not Jobs(flow.archive.ws).list(pid)
+                assert (await c.get("/api/count")).json() == 0
+            row = (await c.post(SUBMIT, json=body(key))).json()
+            assert row["created"] and row["can_save"]
+            data = decision(row, **ticket)
+            if path == SAVE:
+                for field, first in (("confirmed", False), ("decision", "reject"), ("parent", "0" * 64),
+                                     ("operation", "f2" * 16), ("attempt", 2), ("reason", data["reason"])):
+                    await duplicate(c, path, data, field, first)
+                assert not history.tree(pid)
+                assert (await c.post("/api/studio/save-receipt", json=ticket)).status_code == 409
+            saved = (await c.post(SAVE, json=data)).json()
+            if path.endswith("receipt"):
+                await duplicate(c, path, ticket, "operation", "f2" * 16)
+            receipt = await c.post("/api/studio/save-receipt", json=ticket)
+            assert receipt.json() == saved
+            assert len(history.tree(pid)) == len(Jobs(flow.archive.ws).list(pid)) == 1
     asyncio.run(check())

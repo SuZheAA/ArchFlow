@@ -49,11 +49,15 @@ try {
       await $('#checkInputs').click();
       await end;
       await page.waitForFunction(()=>!document.getElementById('reload').disabled);
+      return end;
     };
-    await inspect();
+    const cpuReply=await (await inspect()).json();
     assert((await $('#cpuStatus').textContent()).includes('12 / 20'));
     assert.equal((await $('#cpuDigest').textContent()).length,64);
-    assert.equal(await $('#cpuTensor').textContent(),'3'.repeat(64));
+    assert.match(cpuReply.record.tensor_sha256,/^[0-9a-f]{64}$/);
+    assert.notEqual(cpuReply.record.tensor_sha256,'3'.repeat(64));
+    assert.equal(await $('#cpuTensor').textContent(),cpuReply.record.tensor_sha256);
+    assert.equal(await $('#cpuDigest').textContent(),cpuReply.record.receipt_sha256);
     await $('#edgePanel > summary').click();
     const edges=async()=>{
       await $('#edges button').click();
@@ -65,11 +69,15 @@ try {
       await $('#checkControl').click();
       await end;
       await page.waitForFunction(()=>!document.getElementById('reload').disabled);
+      return end;
     };
     assert(await $('#checkControl').isDisabled());
     await edges();
-    await pair();
-    assert.equal(await $('#controlTensor').textContent(),'2'.repeat(64));
+    const controlReply=await (await pair()).json();
+    assert.match(controlReply.record.tensor_sha256,/^[0-9a-f]{64}$/);
+    assert.notEqual(controlReply.record.tensor_sha256,'2'.repeat(64));
+    assert.equal(await $('#controlTensor').textContent(),controlReply.record.tensor_sha256);
+    assert.equal(await $('#controlDigest').textContent(),controlReply.record.receipt_sha256);
     assert((await $('#controlStatus').textContent()).includes('100 / 200'));
     assert.equal((await $('#controlDigest').textContent()).length,64);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -250,8 +258,81 @@ try {
     await $('#reload').click();
     await $('#image').waitFor();
     assert(await $('#submit').isDisabled()&&!await $('#confirm').isChecked());
+    // 只有收到明确的停用标记才锁定两个重算入口，普通 503 仍可重新核对。
+    for(const target of ['storage','sdxl-inputs','sdxl-canny','busy-inputs','busy-canny','busy-draft','sdxl-draft']) {
+      await page.reload();
+      await $('#image').waitFor();
+      await $('#planPanel summary').click();
+      const busy=target.startsWith('busy-');
+      const url=target==='storage'?'sdxl-inputs':target.replace('busy-','sdxl-');
+      if(url!=='sdxl-draft') await check();
+      if(url==='sdxl-canny') {
+        await inspect();
+        await $('#edgePanel > summary').click();
+        await edges();
+      }
+      const stopped=!busy && target!=='storage';
+      let count=0;
+      await page.route('**/api/studio/'+url,r=>{
+        count++;
+        return r.fulfill({status:503,body:'',headers:busy?{'X-Preprocess':'busy'}:stopped?{'X-Preprocess':'stopped'}:{}});
+      },{times:1});
+      if(url==='sdxl-canny') await pair();
+      else if(url==='sdxl-draft') {
+        await $('#checkPlan').click();
+        await page.waitForFunction(()=>!document.getElementById('reload').disabled);
+      }
+      else await inspect();
+      assert.equal(count,1);
+      assert((await $('#note').textContent()).includes('本机核对正忙')===busy);
+      assert((await $('#note').textContent()).includes('预处理进程异常')===stopped);
+      assert(await $('#image').isHidden());
+      assert.equal(await $('#cpuDigest').textContent(),'');
+      assert.equal(await $('#controlDigest').textContent(),'');
+      await $('#reload').click();
+      await $('#image').waitFor();
+      await $('#planPanel summary').click();
+      assert.equal(await $('#checkPlan').isDisabled(),stopped);
+      assert.equal(await $('#measureLengths').isDisabled(),stopped);
+      assert.equal(await $('#restorePlan').isDisabled(),stopped);
+      if(!stopped) await check();
+      assert.equal(await $('#checkInputs').isDisabled(),stopped);
+      assert(await $('#checkControl').isDisabled());
+      assert.equal(count,1);
+    }
+    for(const [target,state] of [['sdxl-draft','busy'],['sdxl-inputs','stopped'],['sdxl-canny','busy']]) {
+      await page.reload();
+      await $('#image').waitFor();
+      await $('#planPanel summary').click();
+      if(target!=='sdxl-draft') await check();
+      if(target==='sdxl-canny') {
+        await inspect();
+        await $('#edgePanel > summary').click();
+        await edges();
+      }
+      let count=0;
+      await page.route('**/api/studio/'+target,r=>{
+        count++;
+        return r.fulfill({status:503,body:'',headers:{'X-Tokenizer':state}});
+      },{times:1});
+      if(target==='sdxl-draft') await $('#checkPlan').click();
+      else if(target==='sdxl-canny') await pair();
+      else await inspect();
+      const stopped=state==='stopped';
+      await page.waitForFunction(text=>document.getElementById('note').textContent.includes(text),
+                                 stopped?'分词进程异常':'分词器正忙');
+      assert.equal(await $('#cpuDigest').textContent(),'');
+      assert.equal(await $('#controlDigest').textContent(),'');
+      assert(await $('#image').isHidden());
+      await $('#reload').click();
+      await $('#image').waitFor();
+      assert.equal(await $('#checkPlan').isDisabled(),stopped);
+      assert.equal(await $('#measureLengths').isDisabled(),stopped);
+      assert.equal(await $('#restorePlan').isDisabled(),stopped);
+      assert.equal(count,1);
+    }
     assert.deepEqual(errors,[]);
-    console.log('PASS',host,width,'restore, wrong source, tampering, defaults, overrides, too few steps, overflow, seed, CPU inputs, Canny pairing, reload and compare receipts, mixed response, recovery');
+    console.log('PASS',host,width,'tokenizer feedback, 3 busy responses, 3 stops, worker stop, storage distinction, restore, wrong source, tampering, defaults, overrides, too few steps, overflow, seed, CPU inputs, Canny pairing, reload and compare receipts, mixed response, recovery');
     await page.close();
   }
 }finally{await browser.close()}

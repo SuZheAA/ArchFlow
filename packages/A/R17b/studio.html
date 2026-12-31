@@ -15,6 +15,7 @@
 <h1>制作图像校样</h1>
 <label>视图与提示版本 <select id="source" disabled></select></label>
 <button id="reload" disabled>重新核对</button>
+<button type="button" id="stopSource" hidden>停止读取原图</button>
 </section>
 <p>本机模拟只检查图像、配置和任务流程，不解析提示语义，不调用生成模型。</p>
 <section class="layout">
@@ -29,8 +30,12 @@
 <label>随机种子 <input aria-describedby="seedNotice" id="seed" required type="number" min="0" max="4294967295" step="1" disabled></label>
 <label><input id="confirm" type="checkbox" required disabled> 已核对原图、提示与种子，允许在本机写入模拟任务</label>
 <button type="submit" id="submit" disabled>制作校样</button>
+<button id="stopSubmit" type="button" hidden>停止等待（不撤销任务）</button>
 <small>同一配置重复提交会打开已有任务。失败后可在结果页查看原因，仅允许重试标记为可重试的任务。</small>
 <p role="status" id="note"></p>
+<button type="button" id="lookupSave" hidden>只查保存回执</button>
+<button type="button" id="stopLookup" hidden>停止查询</button>
+<a id="foundSave" target="_blank" rel="noopener" hidden>只读查看已存版本</a>
 <details id="recovery" hidden>
 <summary>核对运行记录</summary>
 <p>运行中不代表已中断。先确认执行器已退出、没有进程写回并备份项目库。状态不明请勿操作。</p>
@@ -39,10 +44,31 @@
 <a id="open" hidden>查看原图与校样</a>
 </form>
 </section>
+<details id="locatePanel" hidden>
+<summary>重启后找回已存版本</summary>
+<p>先选原视图与提示版本。粘贴保存前记录的定位行，再填写当时的取舍、理由和评语。查子版需在启动时点名该版或原父版。只查询这一条，不制作校样或保存。</p>
+<form id="locateForm" autocomplete="off">
+<fieldset id="locateFields" disabled>
+<legend>核对原取舍</legend>
+<label>定位行<textarea id="locateCode" rows="3" spellcheck="false" required maxlength="512" placeholder="AFV1|…"></textarea></label>
+<label>原取舍 <select id="locateDecision" required>
+<option value="">请选择</option><option value="keep">保留</option>
+<option value="revise">修改</option><option value="reject">舍弃</option>
+</select></label>
+<label>原理由 <input id="locateReason" type="text" maxlength="1000" required></label>
+<label>原评语 <input id="locateComment" type="text" maxlength="1000" required></label>
+<button id="locate" type="submit">只查已存版本</button>
+</fieldset>
+<button type="button" id="stopLocate" hidden>停止查询</button>
+<p role="status" id="locateStatus"></p>
+<a id="located" hidden target="_blank" rel="noopener">只读查看找到的版本</a>
+</form>
+</details>
 <details id="lengthPanel" hidden>
 <summary>核对 SDXL 提示长度</summary>
 <p>按当前文字逐段累计计数，两套上限各为 77，含起止符。本机检查不截断文字，不提交任务，也不改变模拟校样。</p>
 <button type="button" id="measureLengths" disabled>计算两套长度</button>
+<button id="stopAux" type="button" hidden>停止等待辅助核对</button>
 <p id="lengthStatus" role="status"></p>
 <table id="lengthTable" hidden>
 <caption>从开头到各段的累计词元数</caption>
@@ -100,6 +126,7 @@
 <small>低阈值须小于高阈值。技术验证的固定值为 100 和 200。调整仅用于检查轮廓。</small>
 <output id="edgeStatus" role="status"></output>
 </form>
+<button id="stopEdges" type="button" hidden>停止等待边缘预览</button>
 <figure id="edgeResult" hidden>
 <figcaption><span id="edgeLabel"></span><button id="edgeZoom" type="button" aria-pressed="false">放大查看</button></figcaption>
 <div id="edgeFrame"><img id="edgeImage" alt="标准图上的边缘预览"></div>
@@ -131,6 +158,11 @@
 </select></label>
 </div>
 <code id="parentId"></code>
+<details id="recordPanel" hidden>
+<summary>保存前保留定位行</summary>
+<p>选好父版后，可将下方整行仅留在本机。它不含取舍文字，也不能证明已保存。若要在重启后找回版本，还需知道原取舍、理由和评语。</p>
+<label>当前校样与父版的定位行<textarea id="recordCode" rows="3" readonly spellcheck="false"></textarea></label>
+</details>
 <label>理由 <input id="reason" aria-describedby="validation" type="text" maxlength="1000" required></label>
 <label>评语 <input id="comment" aria-describedby="validation" type="text" maxlength="1000" required></label>
 <p id="validation" role="alert"></p>
@@ -138,6 +170,7 @@
 <button id="save" type="submit" disabled>保存版本</button>
 </fieldset>
 <p id="receipt" role="status"></p>
+<button id="stopSave" type="button" hidden>停止等待（不撤销保存）</button>
 <a id="reopen" target="_blank" rel="noopener" hidden>只读查看已存版本</a>
 </form>
 </main>

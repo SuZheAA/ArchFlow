@@ -2,20 +2,38 @@
 import argparse
 import json
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from secrets import token_urlsafe
 from threading import Lock
 
-from fastapi import Response
+from fastapi import Depends, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 
+from packages.A.R02b.compiler import digest
 from packages.A.R04c.workflow import Workflow, CID, capability
 from packages.A.R16b.projects import Projects, ProjectError
 from .preview import Preview, application
 from .studio_edges import EdgeRequest, preview
+from .studio_templates import catalog, confirm_assets
+
+
+def _unique(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError
+    return fields
+
+
+async def _unambiguous(request: Request):
+    # FastAPI 交给模型的是已折叠同名键的字典。只在提交和版本回执链检查缓存的原文。
+    try:
+        json.loads(await request.body(), object_pairs_hook=_unique)
+    except (ValueError, RecursionError):
+        raise RequestValidationError([]) from None
 
 
 class Submit(BaseModel):
@@ -34,17 +52,18 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_par
         raise ProjectError("APPROVAL_MISSING")
     sources = primary + tuple(key for _, key in alternatives)
     if alternatives:
-        from .studio_templates import catalog
         catalog(flow, pid, primary, sources, alternatives)
     panels = []
     app = application(panels, port, token)
     serial = Lock()
     register = choices = None
+    lookup_enabled = False
     if resume_parents and not allow_version_save:
         raise ProjectError("APPROVAL_MISSING")
     if allow_version_save:
         from .studio_versions import install
-        register, choices = install(app, flow, pid, panels, serial, sources, resume_parents)
+        register, choices, lookup_enabled = install(
+            app, flow, pid, panels, serial, sources, resume_parents, check_fields=_unambiguous)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request, exc):
@@ -57,7 +76,7 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_par
     async def storage_error(request, exc):
         return Response(status_code=503)
 
-    def load(i):
+    def configuration(i):
         if not 0 <= i < len(sources):
             raise ProjectError("REF_MISSING")
         config = flow.configs.load(pid, sources[i])
@@ -65,7 +84,11 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_par
         if (config["mode"] != "simulated" or config["capability"] != capability()
                 or req["task"] != "image_to_image" or req["capability_id"] != CID):
             raise ProjectError("SOURCE_MISMATCH")
-        return req, config["reference"]
+        return config
+
+    def load(i):
+        config = configuration(i)
+        return config["request"], config["reference"]
 
     if canny_preview and not input_preview:
         raise ProjectError("REF_MISSING")
@@ -87,35 +110,50 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_par
             return catalog(flow, pid, primary, sources, alternatives, omit_denied=True)
         return len(sources)
 
+    @contextmanager
+    def reading(index, response=None):
+        # 提示、父版选择与原图均依赖同一组已登记输入。
+        with flow.archive.ws.store.engine.connect() as db:
+            stamp = db.exec_driver_sql("PRAGMA data_version").scalar_one()
+            req, ref = load(index)
+            view = ref["view"]
+            assets = {view["asset_id"], view["normalization"]["asset_id"]}
+            yield req, ref, assets
+            expiry = confirm_assets(flow, pid, db, stamp, assets)
+            if response is not None:
+                response.headers["X-Source-Expires-Ms"] = "none" if expiry is None else str(expiry)
+
     @app.get("/api/studio/source")
-    def source(index: int):
-        req, ref = load(index)
-        view = ref["view"]
-        result = dict(configuration=sources[index], host=view["host"]["kind"],
-                      projection=view["projection"], sha256=ref["original_sha256"],
-                      version=req["brief"]["version"], prompt=req["prompt"]["positive"],
-                      seed=req["settings"][0]["value"], model=capability()["model"]["model_id"])
-        if length_paths is not None:
-            result["length_preview"] = True
-        if draft_preview:
-            result["draft_preview"] = True
-        if input_preview:
-            result["input_preview"] = True
-        if canny_preview:
-            result["canny_preview"] = True
-        if choices:
-            parents = choices(sources[index])
-            if parents:
-                result["parents"] = parents
-        return result
+    def source(index: int, response: Response):
+        with reading(index, response) as (req, ref, assets):
+            view = ref["view"]
+            result = dict(configuration=sources[index], host=view["host"]["kind"],
+                          projection=view["projection"], sha256=ref["original_sha256"],
+                          version=req["brief"]["version"], prompt=req["prompt"]["positive"],
+                          seed=req["settings"][0]["value"], model=capability()["model"]["model_id"])
+            if length_paths is not None:
+                result["length_preview"] = True
+            if draft_preview:
+                result["draft_preview"] = True
+            if input_preview:
+                result["input_preview"] = True
+            if canny_preview:
+                result["canny_preview"] = True
+            if lookup_enabled:
+                result["lookup_project"] = pid
+            if choices:
+                parents = choices(sources[index], assets)
+                if parents:
+                    result["parents"] = parents
+            return result
 
     @app.get("/api/studio/image")
     def original(index: int):
-        _, ref = load(index)
-        row, data = flow.archive.read(pid, ref["view"]["asset_id"])
-        if row["sha256"] != ref["original_sha256"]:
-            raise ProjectError("DIGEST_MISMATCH")
-        return Response(data, media_type=row["media_type"])
+        with reading(index) as (_, ref, _assets):
+            row, data = flow.archive.read(pid, ref["view"]["asset_id"])
+            if row["sha256"] != ref["original_sha256"]:
+                raise ProjectError("DIGEST_MISMATCH")
+            return Response(data, media_type=row["media_type"])
 
     @app.post("/api/studio/edges")
     def edges(body: EdgeRequest):
@@ -125,15 +163,21 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_par
                 raise ProjectError("PARAMETER_INVALID")
             return preview(flow.archive, pid, load, body)
 
-    @app.post("/api/studio/submit")
+    @app.post("/api/studio/submit", dependencies=[Depends(_unambiguous)])
     def submit(body: Submit):
         with serial:
-            req, _ = load(body.source)
+            config = configuration(body.source)
             if not body.confirmed or body.configuration != sources[body.source]:
                 raise ProjectError("SOURCE_MISMATCH")
+            # 固定已确认的完整快照。原图摘要不包含相机，任务请求也只记录视图号。
+            req = config["request"]
+            settings = [dict(name="seed", value=body.seed, source="explicit")]
+            expected = digest(dict(config, request=dict(req, settings=settings)))
             brief = req["brief"]
             key = flow.configure(pid, brief["design_brief_id"], brief["version"],
                                  req["source_view_id"], body.seed)
+            if key != expected:
+                raise ProjectError("SOURCE_MISMATCH")
             item, created = flow.submit(pid, key, "studio-" + key)
             rid = item["run"]["run_id"]
             panel = Preview(flow, pid, key, rid)

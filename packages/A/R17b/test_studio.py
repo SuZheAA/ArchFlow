@@ -1,9 +1,12 @@
 import asyncio
+import json
+from copy import deepcopy
 from hashlib import sha256
 
 import httpx
 import pytest
 
+from packages.A.R02b.compiler import digest
 from packages.A.R04c.test_workflow import project, ready, w
 from packages.A.R16e.jobs import Jobs
 from packages.A.R17b.studio import studio
@@ -25,6 +28,71 @@ def case(root, kind="RH-P"):
 
 def body(key, seed=0):
     return dict(source=0, seed=seed, configuration=key, confirmed=True)
+
+
+@pytest.mark.parametrize("kind,field,seed", [
+    ("RH-P", "vertical_fov_deg", 42),
+    ("SU-O", "parallel_height", 401),
+])
+def test_camera_changes_after_confirmation(tmp_path, monkeypatch, kind, field, seed):
+    flow, pid, view, key, app = case(tmp_path, kind)
+    ws = flow.archive.ws
+    configure = flow.configure
+    changed = deepcopy(view)
+    changed["camera"][field] *= 0.9
+    calls = []
+
+    def replace_registration(record):
+        with ws.store.engine.begin() as db:
+            assert db.exec_driver_sql(
+                "UPDATE source_views SET record=?,sha256=? WHERE project_id=? AND view_id=?",
+                (json.dumps(record), digest(record), pid, view["source_view_id"])).rowcount == 1
+
+    def during_configure(*args):
+        # 标识、原图与标准图都未改变。新相机单独核验也合法。
+        replace_registration(changed)
+        new = configure(*args)
+        assert flow.configs.load(pid, new)["reference"]["view"] == changed
+        calls.append(new)
+        return new
+
+    async def check():
+        async with client(app) as c:
+            c.headers.update(AUTH)
+            with monkeypatch.context() as patch:
+                patch.setattr(flow, "configure", during_configure)
+                reply = await c.post("/api/studio/submit", json=body(key, seed))
+            assert len(calls) == 1 and calls[0] != key
+            assert reply.status_code == 409 and not reply.content
+            assert reply.headers["cache-control"] == "no-store"
+            assert not Jobs(ws).list(pid)
+            replace_registration(view)
+            ok = (await c.post("/api/studio/submit", json=body(key, seed))).json()
+            assert ok["created"] and ok["status"] == "succeeded" and ok["slot"] == 0
+            assert ok["configuration"] != calls[0]
+            assert (ok["configuration"] == key) == (seed == 42)
+
+    asyncio.run(check())
+
+
+def test_wrong_seed_must_not_reuse_existing_task(tmp_path, monkeypatch):
+    flow, pid, _, key, app = case(tmp_path)
+
+    async def check():
+        async with client(app) as c:
+            c.headers.update(AUTH)
+            first = (await c.post("/api/studio/submit", json=body(key, 42))).json()
+            assert first["created"] and first["configuration"] == key
+            prior = Jobs(flow.archive.ws).list(pid)
+            with monkeypatch.context() as patch:
+                patch.setattr(flow, "configure", lambda *args: key)
+                wrong = await c.post("/api/studio/submit", json=body(key, 43))
+            assert wrong.status_code == 409 and not wrong.content
+            assert Jobs(flow.archive.ws).list(pid) == prior
+            again = (await c.post("/api/studio/submit", json=body(key, 42))).json()
+            assert not again["created"] and again["run"] == first["run"]
+
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize("kind", ["RH-P", "RH-O", "SU-P", "SU-O"])
@@ -250,4 +318,53 @@ def test_do_not_acknowledge_unverified_failure(tmp_path, monkeypatch, fault):
             denied = await c.post("/api/studio/submit", json=body(key))
             assert denied.status_code == 409 and not denied.content
             assert (await c.get("/api/0")).status_code == 409
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("route", ["source", "image"])
+@pytest.mark.parametrize("change", ["revoked", "expired", "archived"])
+def test_source_window(tmp_path, monkeypatch, route, change):
+    from datetime import datetime, timezone
+    from packages.A.R16c import archive
+
+    flow, pid, view, key, app = case(tmp_path, "SU-O")
+    ws = flow.archive.ws
+    target = view["normalization"]["asset_id"]
+    if change == "expired":
+        with ws.store.engine.begin() as db:
+            changed = db.exec_driver_sql(
+                "UPDATE assets SET record=json_set(record,'$.rights.expires_at',?) "
+                "WHERE project_id=? AND asset_id=?", ("2030-01-01T00:00:00Z", pid, target))
+            assert changed.rowcount == 1
+    original = flow.configs.load
+    done = []
+
+    class Expired(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2030, 1, 1, tzinfo=timezone.utc).astimezone(tz)
+
+    def load(*args):
+        config = original(*args)
+        if not done:
+            if change == "revoked":
+                flow.archive.revoke(pid, target)
+            elif change == "expired":
+                monkeypatch.setattr(archive, "datetime", Expired)
+            else:
+                ws.update(pid, expected=ws.open(pid)["updated_at"], archive=True)
+            done.append(True)
+        return config
+
+    async def check():
+        async with client(app) as c:
+            c.headers.update(AUTH)
+            path = "/api/studio/" + route + "?index=0"
+            assert (await c.get(path)).status_code == 200
+            monkeypatch.setattr(flow.configs, "load", load)
+            response = await c.get(path)
+            assert done == [True] and response.status_code == 409 and not response.content
+            assert response.headers["cache-control"] == "no-store"
+            assert (await c.get(path)).status_code == 409
+            assert not Jobs(ws).list(pid)
     asyncio.run(check())

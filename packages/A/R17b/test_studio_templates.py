@@ -186,3 +186,40 @@ if __name__ == "__main__":
                 serve([], "remaining_check.mjs", factory=after_revoke)
             finally:
                 flow.archive.ws.store.engine.dispose()
+
+
+def test_source_window_menu_expiry(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from packages.A.R16c import archive
+
+    flow, pid, keys, second = setup_project(tmp_path)
+    app = studio(flow, pid, keys, 8731, AUTH["X-Preview"], also_configurations=[(keys[0], second)])
+    original = flow.configs.load
+    asset = original(pid, keys[1])["reference"]["view"]["asset_id"]
+    with flow.archive.ws.store.engine.begin() as db:
+        changed = db.exec_driver_sql(
+            "UPDATE assets SET record=json_set(record,'$.rights.expires_at',?) "
+            "WHERE project_id=? AND asset_id=?", ("2030-01-01T00:00:00Z", pid, asset))
+        assert changed.rowcount == 1
+
+    class Expired(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2030, 1, 1, tzinfo=timezone.utc).astimezone(tz)
+
+    def after_load(p, k):
+        config = original(p, k)
+        if k == second:
+            monkeypatch.setattr(archive, "datetime", Expired)
+        return config
+
+    async def check():
+        async with client(app) as c:
+            c.headers.update(AUTH)
+            path = "/api/studio/sources?menu=true"
+            assert len((await c.get(path)).json()) == 3
+            monkeypatch.setattr(flow.configs, "load", after_load)
+            response = await c.get(path)
+            assert response.status_code == 409 and not response.content
+            assert [r["index"] for r in (await c.get(path)).json()] == [0, 2]
+    asyncio.run(check())

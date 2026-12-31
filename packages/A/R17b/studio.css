@@ -68,3 +68,16 @@ summary{cursor:pointer}
 #restoreInputs button{background:#126755;color:white}
 #restoreInputs:disabled button{background:#556665}
 #planForm textarea{display:block;width:100%;box-sizing:border-box;resize:vertical;padding:8px;margin-top:5px;font:13px/1.45 monospace;border:1px solid #a4b9b6;border-radius:6px;overflow-wrap:anywhere}
+
+#locatePanel{margin-top:16px;background:#e5efeb;color:#163d38;border-radius:10px}
+#locatePanel>summary,#recordPanel>summary{cursor:pointer;font-weight:600}
+#locateForm{margin-top:14px}
+#locateFields{margin:0;padding:0;border:0;min-width:0}
+#locateFields legend{font-weight:600}
+#locateFields input,#locateCode,#recordCode{display:block;width:100%;box-sizing:border-box;font:inherit;padding:9px;margin-top:5px;border:1px solid #a4b9b6;border-radius:6px}
+#locateCode,#recordCode{font:13px/1.5 monospace;resize:vertical;overflow-wrap:anywhere}
+#locateStatus{overflow-wrap:anywhere}
+#locateStatus:empty{display:none}
+#locate{background:#126755;color:white}
+#locate:disabled{background:#556665}
+#recordPanel{padding:14px 0}

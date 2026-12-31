@@ -66,8 +66,28 @@ try {
     await $('#revision').waitFor();
     assert.equal(await $('#comment').inputValue(),'离线夹具复核');
     assert(!await $('#approve').isChecked());
+    for(const header of ['X-Preprocess','X-Tokenizer']) for(const state of ['busy','stopped']) {
+      await page.reload();
+      await $('#image').waitFor();
+      await $('#lengthPanel summary').click();
+      let calls=0;
+      await page.route(endpoint,route=>{
+        calls++;
+        return route.fulfill({status:503,body:'',headers:{[header]:state}});
+      },{times:1});
+      await $('#measureLengths').click();
+      const message=header==='X-Tokenizer'?(state==='busy'?'分词器正忙':'分词进程异常'):
+          (state==='busy'?'本机核对正忙':'预处理进程异常');
+      await page.waitForFunction(text=>document.getElementById('note').textContent.includes(text),message);
+      assert(await $('#image').isHidden());
+      assert.equal(await $('#lengthRows tr').count(),0);
+      await $('#reload').click();
+      await $('#image').waitFor();
+      assert.equal(await $('#measureLengths').isDisabled(),state==='stopped');
+      assert.equal(calls,1);
+    }
     assert.deepEqual(errors,[]);
-    console.log('PASS',host,width,'both counts, first overflow, reset, mixed response, draft recovery');
+    console.log('PASS',host,width,'tokenizer and worker busy and stopped, both counts, first overflow, reset, mixed response, draft recovery');
     await page.close();
   }
 } finally {await browser.close()}
