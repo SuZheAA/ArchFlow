@@ -57,3 +57,51 @@ def test_cli_uses_read_only_database(tmp_path, monkeypatch, capsys):
     assert [row["version"] for row in rows] == [first, last]
     assert [row["settings"][0]["value"] for row in rows] == [42, 17]
     assert all(row["simulated"] for row in rows)
+
+
+@pytest.mark.parametrize("fault", ["absent", "newer"])
+@pytest.mark.parametrize("with_parent", [False, True])
+def test_cli_template_mismatch_is_not_a_concurrent_write(tmp_path, monkeypatch, capsys, fault, with_parent):
+    from packages.A.R16g.templates import EDITABLE
+    from packages.A.R17c.reopen import Version
+    from packages.A.R16b.projects import ProjectError
+
+    history, pid, parent, child = prepared(tmp_path)
+    flow = history.flow
+    panel = Version(flow, pid, child)
+    original = panel.restore()
+    brief = original["template"]["brief"]
+    bid = brief["design_brief_id"]
+    fields = {k: v for k, v in brief.items() if k in EDITABLE}
+    fields["site"] = "庭院北侧"
+    current = flow.templates.save(pid, fields, bid, 1)
+    assert current["brief"]["version"] == 2
+    assert panel.restore()["template"] == original["template"]
+
+    # 只在临时自造库模拟丢失和误置，保留合法新版。
+    with history.ws.store.engine.begin() as db:
+        if fault == "absent":
+            result = db.exec_driver_sql(
+                "UPDATE templates SET brief_id=? WHERE project_id=? AND brief_id=? AND version=1",
+                ("unavailable", pid, bid))
+            code = "REF_MISSING"
+        else:
+            next_record = db.exec_driver_sql(
+                "SELECT record FROM templates WHERE project_id=? AND brief_id=? AND version=2",
+                (pid, bid)).scalar_one()
+            result = db.exec_driver_sql(
+                "UPDATE templates SET record=? WHERE project_id=? AND brief_id=? AND version=1",
+                (next_record, pid, bid))
+            code = "VERSION_STALE"
+        assert result.rowcount == 1
+    with pytest.raises(ProjectError, match=code):
+        panel.restore()
+    args = ["reopen", str(tmp_path), pid, child]
+    monkeypatch.setattr(sys, "argv", args + (["--with-parent"] if with_parent else []))
+    with pytest.raises(SystemExit) as exc:
+        main()
+    captured = capsys.readouterr()
+    assert exc.value.code == 2 and not captured.out
+    assert "原提示模板" in captured.err and "完整备份" in captured.err
+    assert "读取期间检测到版本变动" not in captured.err
+    assert not any(text in captured.err for text in (str(tmp_path), pid, bid, child, parent, "庭院北侧"))

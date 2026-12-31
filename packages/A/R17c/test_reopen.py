@@ -21,6 +21,132 @@ def prepared(root):
     return history, pid, first, last
 
 
+def expiring_ancestor(root, monkeypatch):
+    """The parent uses a different view. Only its normalized file expires."""
+    from datetime import datetime, timezone
+    from packages.A.R16c import archive
+
+    history, pid = start(root)
+    base = run(history, pid)
+    parent = save(history, pid, base)
+    child = run(history, pid, 17)
+    last = save(history, pid, child, parent)
+    standalone = save(history, pid, child)
+    aid = base[2][0]["normalization"]["asset_id"]
+    assert aid != child[2][0]["normalization"]["asset_id"]
+    with history.ws.store.engine.begin() as db:
+        updated = db.exec_driver_sql(
+            "UPDATE assets SET record=json_set(record,'$.rights.expires_at',?) "
+            "WHERE project_id=? AND asset_id=?", ("2030-01-01T00:00:00Z", pid, aid))
+        assert updated.rowcount == 1
+
+    class Clock(datetime):
+        instant = datetime(2029, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.instant.astimezone(tz)
+
+    monkeypatch.setattr(archive, "datetime", Clock)
+    flow = w.Workflow(Projects(root, read_only=True).for_owner("local"))
+    panel = Version(flow, pid, last)
+
+    def advance():
+        Clock.instant = datetime(2030, 1, 1, tzinfo=timezone.utc)
+
+    return panel, advance, Version(flow, pid, standalone)
+
+
+def test_ancestor_expiry_after_trace(tmp_path, monkeypatch):
+    panel, advance, _ = expiring_ancestor(tmp_path, monkeypatch)
+    assert panel.restore()["version"] == panel.version
+    restore = panel._restore
+
+    def after_images():
+        bundle = restore()
+        advance()
+        return bundle
+
+    monkeypatch.setattr(panel, "_restore", after_images)
+    with pytest.raises(ProjectError, match="AUTH_DENIED"):
+        panel.restore()
+
+
+@pytest.mark.parametrize("route", ["/api/0", "/api/0/1/original", "/api/0/1/output"])
+def test_ancestor_expiry_during_preview(tmp_path, monkeypatch, route):
+    from packages.A.R17b.preview import Preview
+
+    panel, advance, _ = expiring_ancestor(tmp_path, monkeypatch)
+    read = Preview.read
+    completed = []
+
+    def after_preview(self, *args):
+        result = read(self, *args)
+        completed.append(True)
+        advance()
+        return result
+
+    monkeypatch.setattr(Preview, "read", after_preview)
+
+    async def check():
+        app = application([panel], 8717, "test-only")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://127.0.0.1:8717") as client:
+            response = await client.get(route, headers={"X-Preview": "test-only"})
+            assert completed == [True]
+            assert response.status_code == 409 and not response.content
+            assert response.headers["cache-control"] == "no-store"
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("channel", ["pair", "cli"])
+def test_ancestor_expiry_after_batch_recheck(tmp_path, monkeypatch, channel, capsys):
+    from packages.A.R17c import reopen
+
+    right, advance, left = expiring_ancestor(tmp_path, monkeypatch)
+    recheck = reopen._recheck
+    calls = []
+
+    def after_batch(*args):
+        recheck(*args)
+        calls.append(True)
+        advance()
+
+    monkeypatch.setattr(reopen, "_recheck", after_batch)
+    if channel == "pair":
+        with pytest.raises(ProjectError, match="AUTH_DENIED"):
+            left.compare(right)
+    else:
+        monkeypatch.setattr(sys, "argv", ["reopen", str(tmp_path), left.pid, left.version, right.version])
+        with pytest.raises(SystemExit) as exc:
+            main()
+        out = capsys.readouterr()
+        assert exc.value.code == 2 and not out.out and "AUTH_DENIED" in out.err
+        assert left.version not in out.err and right.version not in out.err
+    assert calls == [True]
+
+
+def test_change_during_final_permission_check(tmp_path, monkeypatch):
+    from packages.A.R17c import reopen
+
+    h, pid, _, last = prepared(tmp_path)
+    aid = h.trace(pid, last)[0]["candidate"]["asset_id"]
+    original = reopen.check_rights
+    changed = []
+
+    def commit_after_read(permission):
+        original(permission)
+        if not changed:
+            h.flow.archive.revoke(pid, aid)
+            changed.append(True)
+
+    monkeypatch.setattr(reopen, "check_rights", commit_after_read)
+    with pytest.raises(ProjectError, match="VERSION_STALE"):
+        Version(h.flow, pid, last).restore()
+    assert changed == [True]
+
+
 def test_reopen_after_restart_including_archive(tmp_path, monkeypatch):
     history, pid, first, last = prepared(tmp_path)
     expected = Version(history.flow, pid, last).restore()
@@ -167,6 +293,8 @@ def test_cli_multiple_versions_recheck_before_print(tmp_path, monkeypatch, capsy
     assert exc.value.code == 2 and calls == [first, child]
     out = capsys.readouterr()
     assert not out.out and first not in out.err and child not in out.err
+    if change == "concurrent":
+        assert "写入结束后" in out.err and "原提示模板" not in out.err
 
 
 def test_explicit_direct_parent_only(tmp_path, monkeypatch, capsys):
@@ -216,3 +344,83 @@ def test_parent_selection_fails_as_a_unit(tmp_path, monkeypatch, capsys, case):
     assert "Traceback" not in out.err and child not in out.err and first not in out.err
     if case == "multiple":
         assert "请只指定一个子版" in out.err and sibling not in out.err
+
+
+@pytest.mark.parametrize("mode", ["cli", "compare"])
+@pytest.mark.parametrize("position", [0, 1], ids=["ancestor", "selected"])
+def test_change_earlier_configuration_during_other_read(tmp_path, monkeypatch, capsys, mode, position):
+    h, pid, _, child = prepared(tmp_path)
+    key = h.trace(pid, child)[position]["candidate"]["configuration"]
+    later = save(h, pid, run(h, pid, 23))
+    target = h.ws.scope(pid, "tasks") / (key + ".json")
+    initial = target.read_bytes()
+    original = Version._restore
+    changed = []
+
+    def during_second(panel):
+        if panel.version == later and not changed:
+            # 改动先读版本的配置副本，数据库和图片保持不变。
+            target.write_bytes(initial[:-1] + b" ")
+            changed.append(True)
+        return original(panel)
+
+    left, right = Version(h.flow, pid, child), Version(h.flow, pid, later)
+    try:
+        monkeypatch.setattr(Version, "_restore", during_second)
+        if mode == "compare":
+            with pytest.raises(ProjectError, match="DIGEST_MISMATCH"):
+                left.compare(right)
+        else:
+            monkeypatch.setattr(sys, "argv", ["reopen", str(tmp_path), pid, child, later])
+            with pytest.raises(SystemExit) as exc:
+                main()
+            assert exc.value.code == 2
+            output = capsys.readouterr()
+            assert not output.out and "DIGEST_MISMATCH" in output.err
+            assert not any(x in output.err for x in (child, later, key, str(tmp_path)))
+        assert changed == [True]
+        target.write_bytes(initial)
+        assert left.compare(right)["versions"] == [child, later]
+    finally:
+        h.ws.store.engine.dispose()
+
+
+@pytest.mark.parametrize("mode", ["restore", "cli", "summary", "image"])
+def test_configuration_changed_during_single_read(tmp_path, monkeypatch, capsys, mode):
+    from packages.A.R17b.preview import Preview
+
+    h, pid, _, child = prepared(tmp_path)
+    preview = mode in ("summary", "image")
+    key = h.trace(pid, child)[0 if preview else -1]["candidate"]["configuration"]
+    target = h.ws.scope(pid, "tasks") / (key + ".json")
+    initial = target.read_bytes()
+    panel = Version(h.flow, pid, child)
+    cls, method = (Preview, "read") if preview else (Version, "_restore")
+    original = getattr(cls, method)
+
+    def change(*args, **kwargs):
+        result = original(*args, **kwargs)
+        target.write_bytes(initial[:-1] + b" ")
+        return result
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(cls, method, change)
+            if mode == "cli":
+                patch.setattr(sys, "argv", ["reopen", str(tmp_path), pid, child])
+                with pytest.raises(SystemExit) as exc:
+                    main()
+                out = capsys.readouterr()
+                assert exc.value.code == 2 and not out.out and "DIGEST_MISMATCH" in out.err
+                assert not any(value in out.err for value in (child, key, str(tmp_path)))
+            else:
+                with pytest.raises(ProjectError, match="^DIGEST_MISMATCH$"):
+                    if preview:
+                        panel.read(image="output" if mode == "image" else None)
+                    else:
+                        panel.restore()
+        assert target.read_bytes() != initial
+        target.write_bytes(initial)
+        assert panel.read()["version"] == child
+    finally:
+        h.ws.store.engine.dispose()
