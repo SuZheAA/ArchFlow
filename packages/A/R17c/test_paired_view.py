@@ -1,7 +1,9 @@
 """离线场景均由本地几何夹具构造，禁止真实推理。"""
 import asyncio
 from base64 import b64decode
+from hashlib import sha256
 from io import BytesIO
+from json import dumps
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -42,7 +44,13 @@ def test_bound_and_read_only(archive):
                 assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
                 item = response.json()
                 assert set(item) == {"version", "arm", "repeat", "sha256", "source", "result", "layer",
-                                     "seed", "steps", "seconds", "allocated_mib", "valid_seconds", "pins", "recipe"}
+                                     "seed", "steps", "seconds", "allocated_mib", "valid_seconds", "pins", "recipe",
+                                     "preview_sha256"}
+                fields = [row["version"], row["output_sha256"], item["source"], item["result"], item["layer"]]
+                if row["arm"] == "D":
+                    fields.append([[point["x"], point["y"], point["gray"]] for point in item["pins"]])
+                payload = dumps(fields, separators=(",", ":")).encode("ascii")
+                assert item["preview_sha256"] == sha256(payload).hexdigest()
                 recipe = item["recipe"]
                 config = qa.config(qa.HERE / "technical.json")
                 ids = {r["repo"]: r["repo"] + "@" + r["revision"] for r in weights.files()}
@@ -136,7 +144,67 @@ def test_invalid_batch_never_advertised(archive, monkeypatch, capsys):
     assert exc.value.code == 2 and not logs.out and str(root) not in logs.err
 
 
+def test_list_detects_failure_after_frame(archive):
+    # 仅在临时合成副本中模拟解码期间出现的失败标记。
+    root, output = archive
+    app = viewer(*seal(root), port=8731, token=AUTH["X-Preview"])
+
+    async def check():
+        async with client(app) as c:
+            c.headers.update(AUTH)
+            rows = (await c.get(ROOT + "list")).json()
+            for row in rows[:2]:
+                assert (await c.get(ROOT + "frame?version=" + row["version"])).status_code == 200
+            with (output / "failure.json").open("xb") as f:
+                f.write(b"{}")
+            response = await c.get(ROOT + "list")
+            assert response.status_code == 409 and not response.content
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("change", ["failure", "manifest", "peer"])
+def test_change_during_encoding(archive, monkeypatch, change):
+    from packages.A.R17c import paired_view
+
+    root, folder = archive
+    args = seal(root)
+    app = viewer(*args, port=8731, token=AUTH["X-Preview"])
+    path = {"failure": folder / "failure.json", "manifest": args[1],
+            "peer": folder / "C-warm.png"}[change]
+    original = path.read_bytes() if path.exists() else None
+    encode = paired_view._png
+    changed = False
+
+    def altered(image):
+        nonlocal changed
+        data = encode(image)
+        if not changed:
+            changed = True
+            path.write_bytes(b"{}")
+        return data
+
+    monkeypatch.setattr(paired_view, "_png", altered)
+
+    async def check():
+        async with client(app) as c:
+            c.headers.update(AUTH)
+            index = (await c.get(ROOT + "list")).json()
+            url = ROOT + "frame?version=" + index[4]["version"]
+            response = await c.get(url)
+            assert changed and response.status_code == 409 and not response.content
+            if original is None:
+                path.unlink()
+            else:
+                path.write_bytes(original)
+            assert (await c.get(ROOT + "list")).json() == index
+            assert (await c.get(url)).json()["version"] == index[4]["version"]
+
+    asyncio.run(check())
+
+
 if __name__ == "__main__":
+    import sys
     import os
     import secrets
     import socket
@@ -146,6 +214,9 @@ if __name__ == "__main__":
 
     import uvicorn
 
+    if sys.argv[1:] not in ([], ["--publication"]):
+        raise SystemExit(2)
+    script = "publication_check.mjs" if sys.argv[1:] else "paired_check.mjs"
     with TemporaryDirectory() as directory, socket.socket() as sock:
         args = seal(build(Path(directory) / "restore"))
         before = manifest(args[0])
@@ -162,9 +233,30 @@ if __name__ == "__main__":
                     break
                 time.sleep(.1)
             assert service.started
-            subprocess.run(["node", str(Path(__file__).with_name("paired_check.mjs")), str(port)],
+            subprocess.run(["node", str(Path(__file__).with_name(script)), str(port)],
                            env=dict(os.environ, PREVIEW_TOKEN=token), check=True, timeout=100)
         finally:
             service.should_exit = True
             thread.join(8)
         assert not thread.is_alive() and manifest(args[0]) == before
+
+
+def test_partial_telemetry_rejects_other_frame(archive):
+    from packages.A.R17c.test_paired import _digest, replace_attempt
+
+    root, folder = archive
+    replace_attempt(folder, lambda rows: rows[-1].update(total_s=True))
+    args = seal(root)
+    # 最后一行错误时，即使请求第一幅图也不返回内容。
+    digest = qa.sha((folder / "N-cold.png").read_bytes())
+    version = _digest(["paired-v1", args[2], "paired", "N", "cold", digest])
+    app = viewer(*args, 8731, AUTH["X-Preview"])
+
+    async def check():
+        async with client(app) as c:
+            c.headers.update(AUTH)
+            for path in ("list", "frame?version=" + version):
+                response = await c.get(ROOT + path)
+                assert response.status_code == 409 and not response.content
+
+    asyncio.run(check())

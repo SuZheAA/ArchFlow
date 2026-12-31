@@ -2,7 +2,9 @@
 import argparse
 from base64 import b64encode
 from datetime import datetime, timezone
+from hashlib import sha256
 from io import BytesIO
+from json import dumps
 from pathlib import Path
 from secrets import token_urlsafe
 from threading import Lock
@@ -13,7 +15,7 @@ from PIL import Image
 
 from packages.A.R16b.projects import ProjectError
 from packages.A.R17b.preview import application
-from .paired import reopen
+from .paired import _read_batch, reopen
 
 
 def _png(image):
@@ -74,6 +76,12 @@ def _frame(item):
                  seed=item["settings"]["seed"], steps=row["steps"], seconds=round(row["total_s"], 3),
                  allocated_mib=round(row["peak_allocated"] / 2**20, 1),
                  source=_png(Image.fromarray(images["input"])), result=_png(output), layer=layer, pins=pins)
+    # 重编码的预览不等于原归档。固定顺序绑定版本、归档摘要和三个图位，防止误拼。
+    payload = [frame[key] for key in ("version", "sha256", "source", "result", "layer")]
+    if arm == "D":
+        # 等灰度的位置可能不唯一。按近、远次序绑定两处实际显示的坐标。
+        payload.append([[p["x"], p["y"], p["gray"]] for p in pins])
+    frame["preview_sha256"] = sha256(dumps(payload, separators=(",", ":")).encode("ascii")).hexdigest()
     end = datetime.fromisoformat(item["source"]["use_until"])
     remaining = int((end - datetime.now(timezone.utc)).total_seconds())
     if remaining < 1:
@@ -88,10 +96,10 @@ def viewer(root, inventory, pin, batch, port, token):
     def read(version=None):
         with lock:
             try:
-                data = reopen(root, inventory, pin, batch, version)
-                return data if version is None else _frame(data)
+                prepare = None if version is None else _frame
+                return _read_batch(root, inventory, pin, batch, version, prepare)
             except (ValueError, OSError, TypeError, KeyError, AttributeError, IndexError,
-                    Image.DecompressionBombError, OverflowError) as exc:
+                    Image.DecompressionBombError, OverflowError, RecursionError) as exc:
                 raise ProjectError("STATE_INCONSISTENT") from exc
 
     @app.get("/api/paired/list")
@@ -140,7 +148,7 @@ def main():
         rows = reopen(*batch)
         _depth_pins(reopen(*batch, rows[4]["version"]))
     except (ValueError, OSError, TypeError, KeyError, AttributeError, IndexError,
-            Image.DecompressionBombError, OverflowError):
+            Image.DecompressionBombError, OverflowError, RecursionError):
         cli.error("请检查归档、批次、深度校验点和授权期限")
     token = token_urlsafe(32)
     app = viewer(**vars(args), token=token)

@@ -269,3 +269,144 @@ def test_all_default_field_orders_round_trip():
         assert scheduler_identity(config) == schedule.NORMALIZED_SHA
         digests.add(fingerprint(config))
     assert len(digests) == 5040
+
+
+@pytest.mark.parametrize("change", ["failure", "manifest", "source", "other"])
+@pytest.mark.parametrize("select", [False, True])
+def test_late_batch_change(archive, monkeypatch, change, select):
+    # 只改一次性副本。最后一张结果读出时，前面检查过的文件可能已经失效。
+    from packages.A.R17c import paired
+
+    root, folder = archive
+    args = seal(root)
+    version = reopen(*args)[0]["version"] if select else None
+    target = {"failure": folder / "failure.json", "manifest": args[1],
+              "source": root / "inputs/input.json", "other": folder / "C-cold.png"}[change]
+    plain = paired._plain
+    changed = False
+
+    def read(path):
+        nonlocal changed
+        raw = plain(path)
+        if not changed and path == folder / "D-warm.png":
+            changed = True
+            target.write_bytes(b"{}")
+        return raw
+
+    monkeypatch.setattr(paired, "_plain", read)
+    with pytest.raises(ValueError):
+        reopen(*args, version)
+    assert changed
+
+
+@pytest.mark.parametrize("name", ["manifest", "settings.json", "attempts.jsonl"])
+def test_ambiguous_pair_record(archive, name):
+    # 重新生成清单只能证明字节一致，不能决定同名字段的含义。
+    root, folder = archive
+    if name == "manifest":
+        _, inventory, _, batch = seal(root)
+        data = inventory.read_bytes()
+        modified = b'{"inputs/input.json":[],' + data[1:]
+        inventory.write_bytes(modified)
+        args = root, inventory, qa.sha(modified), batch
+    else:
+        target = folder / name
+        data = target.read_bytes()
+        key = b"seed" if name == "settings.json" else b"arm"
+        assert b'"' + key + b'"' in data
+        target.write_bytes(b'{"' + key + b'":null,' + data[1:])
+        args = seal(root)
+    with pytest.raises(ValueError, match="duplicate"):
+        reopen(*args)
+
+
+def replace_attempt(folder, update):
+    # 同步导出副本，确保失败来自字段本身，不是因为日志与导出不符。
+    log = folder / "attempts.jsonl"
+    rows = [json.loads(line) for line in log.read_bytes().splitlines()]
+    update(rows)
+    log.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in rows))
+    path = folder / "metrics.json"
+    metrics = json.loads(path.read_bytes())
+    for row, copy in zip(rows, metrics["records"], strict=True):
+        copy.update(row)
+    write(path, metrics)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("steps", 12.0), ("peak_allocated", True), ("peak_reserved", 3.0),
+    ("total_s", True), ("total_s", float("inf")), ("total_s", 10**350),
+    ("telemetry", True), ("telemetry", [None]), ("telemetry", [{"gpu_pct": False}]),
+    ("telemetry", [{"gpu_pct": 101}]), ("telemetry", [{"gpu_pct": 3}, {}]),
+    ("control", {"scale": 0.8, "start": False, "end": 1}),
+    ("control", {"scale": 0.8, "start": 0, "end": True}),
+])
+def test_strict_measurement(archive, field, value):
+    root, folder = archive
+    replace_attempt(folder, lambda rows: rows[-1].update({field: value}))
+    with pytest.raises(ValueError):
+        reopen(*seal(root))
+
+
+@pytest.mark.parametrize("name", ["inputs/input.png", "outputs/paired/D-warm.png"])
+def test_typed_inventory(archive, name):
+    root, _ = archive
+    _, inventory, _, batch = seal(root)
+    entries = json.loads(inventory.read_bytes())
+    entries[name][0] = float(entries[name][0])
+    write(inventory, entries)
+    with pytest.raises(ValueError, match="file digest"):
+        reopen(root, inventory, qa.sha(inventory.read_bytes()), batch)
+
+
+def test_wrong_model_size(archive):
+    root, folder = archive
+    path = folder / "models.json"
+    models = json.loads(path.read_bytes())
+    models[0]["bytes"] = float(models[0]["bytes"])
+    write(path, models)
+    changed = _digest(models)
+    path = folder / "run.json"
+    write(path, dict(json.loads(path.read_bytes()), weights=changed))
+
+    def bind(rows):
+        for row in rows:
+            row["weights"] = changed
+
+    replace_attempt(folder, bind)
+    with pytest.raises(ValueError, match="model revision"):
+        reopen(*seal(root))
+
+
+def test_count_presence(archive):
+    root, folder = archive
+    path = folder / "metrics.json"
+    metrics = json.loads(path.read_bytes())
+    del metrics["summary"]["human_review"]
+    write(path, metrics)
+    with pytest.raises(ValueError, match="batch counts"):
+        reopen(*seal(root))
+
+
+@pytest.mark.parametrize("field", ["resolution", "valid_pixels", "canny"])
+def test_numeric_source(archive, field):
+    root, folder = archive
+    path = root / "inputs" / "input.json"
+    meta = json.loads(path.read_bytes())
+    if field == "canny":
+        meta[field][0] = float(meta[field][0])
+    else:
+        meta[field] = float(meta[field])
+    write(path, meta)
+    write(folder / "input.json", meta)
+    changed = qa.sha(path.read_bytes())
+    path = folder / "run.json"
+    write(path, dict(json.loads(path.read_bytes()), inputs=changed))
+
+    def bind(rows):
+        for row in rows:
+            row["inputs"] = changed
+
+    replace_attempt(folder, bind)
+    with pytest.raises(ValueError):
+        reopen(*seal(root))
