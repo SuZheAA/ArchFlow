@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>ArchFlow · 住宅材质校样</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f4ef;color:#182f31;font:15px/1.6 "Microsoft YaHei",system-ui,sans-serif}
+header{background:#143b3b;color:#fff}header div,main{width:min(1280px,94vw);margin:auto}
+header div,.row,.strip,.title{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header div{padding:13px 0}
+header b{font:700 22px system-ui,sans-serif;letter-spacing:-.4px}header span{margin-left:auto;color:#b8e6d3}
+main{padding:20px 0 36px}h1,h2,p{margin:0}h1{font-size:clamp(22px,3vw,32px);letter-spacing:.03em}
+h2{font-size:18px}small,.muted,footer{color:#496260;font-size:14px}small{display:block}footer{margin-top:18px}
+button,select,textarea,input{font:inherit;accent-color:#076854}select,textarea,button,.file{padding:8px 11px;background:white;color:inherit;border:1px solid #9fafab;border-radius:6px;min-width:0;max-width:100%}
+button,.file,select{cursor:pointer}button:hover,.file:hover{border-color:#006154;background:#eef6ef}
+button:disabled,fieldset:disabled button,fieldset:disabled .file{opacity:.48;cursor:default}button[aria-pressed=true],.primary,.primary:hover{background:#096753;border-color:#096753;color:white}
+:focus-visible,.file:focus-within{outline:3px solid #d27b2f;outline-offset:2px}
+fieldset{border:0;min-width:0;margin:0;padding:0}.strip{gap:15px;padding:14px 0}
+.strip label{display:grid;gap:4px;color:#3d5955;font-size:14px;flex:1 1 150px}.strip select{font-size:15px;color:#183c37}
+.grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(342px,1fr);gap:22px;align-items:start}
+.sheet,aside{background:white;border:1px solid #d1dbd5;border-radius:10px;padding:16px;min-width:0}
+#stage{position:relative;margin:12px auto 0;background:#e8ebe6;max-width:min(100%,55vh);aspect-ratio:1;overflow:hidden}
+canvas{width:100%;display:block;image-rendering:auto}#frame{cursor:crosshair;touch-action:pan-y}
+#move{width:100%;margin:0}#tools{justify-content:center;gap:5px}#tools button{padding:6px 12px}
+#caption{justify-content:space-between;padding:5px 0;font-size:14px}.legend{display:inline-flex;align-items:center;gap:7px}
+.legend:before{content:"";height:11px;width:11px;border-radius:3px;background:#1ba9a1}.orange:before{background:#f55c1e}
+.metrics{display:grid;grid-template-columns:1fr 1fr 1fr;border-block:1px solid #d1dbd5;padding:12px 0;margin:12px 0;gap:5px}
+.metrics b{display:block;font:600 clamp(18px,2vw,25px)/1.45 Consolas,monospace}.metrics div:last-child{color:#a33d17}
+#probe{display:grid;grid-template-columns:minmax(0,104px) minmax(0,1fr);gap:12px;align-items:center;padding:12px 0}#detail{image-rendering:pixelated;outline:1px solid #d1dbd5}
+.note{background:#fff2da;color:#734015;padding:9px 12px;border-radius:5px;margin:10px 0}
+#review label{display:grid;gap:5px;margin-top:9px}textarea{resize:vertical}#review .row{margin-top:9px}
+#items{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}#items button{padding:5px 10px}
+.file{position:relative}#review label.file{display:inline-block;margin-top:0}
+#scale{display:flex;align-items:center;gap:6px;justify-content:space-between;margin-top:10px}
+#exports{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}#exports button{font-size:14px;padding:5px 9px}
+#trace{word-break:break-all}
+#zoom{font-size:14px;padding:4px 9px}.sample{border-left:5px solid #ab5135;padding-left:10px;margin:10px 0 12px}
+#probe{grid-template-columns:minmax(0,122px) minmax(0,1fr)}.file input{position:absolute;opacity:0;inset:0;width:100%;cursor:pointer}
+#notice{font-weight:600;color:#075d4b;min-height:24px;margin:10px 0 4px}details{margin-top:12px;font-size:14px}summary{cursor:pointer}
+code{font:13px/1.5 Consolas,monospace;overflow-wrap:anywhere}#trace{white-space:pre-wrap;display:block;margin-top:8px}
+[hidden]{display:none!important}
+@media(max-width:850px){.grid{grid-template-columns:minmax(0,1fr);gap:12px}.sheet,aside{padding:12px}.strip{gap:8px}.strip label{flex:1 1 42%}#stage{max-width:100%}header span{font-size:13px}.row{gap:6px}}
+@media(max-width:430px){.strip label:first-child{flex-basis:100%}#tools button{padding:5px 8px;font-size:14px}#caption{gap:4px}.metrics small{font-size:13px}}
+</style>
+<header><div><svg width="28" height="29" viewBox="0 0 28 29" aria-hidden="true"><path d="M2 26V10L14 3l12 7v16H2Zm7 0V14l5-3 5 3v12M14 3v8" fill="none" stroke="#9ed7bc" stroke-width="2"/></svg><b>ArchFlow</b><span>本机练习　/　合成输入</span></div></header>
+<main>
+<h1>住宅材质校样</h1>
+<p class="muted">选择视图与部位，拖动分界线核对改版。纹理由固定图案生成，不代表实物尺度或模型效果。</p>
+<fieldset id="inputs" disabled>
+<div class="strip">
+<label>输入视图<select id="view"><option value="RH-P">Rhino · 透视</option><option value="RH-O">Rhino · 平行</option><option value="SU-P">SketchUp · 透视</option><option value="SU-O">SketchUp · 平行</option></select></label>
+<label>原始选区<select id="face"><option value="front">正面墙身</option><option value="roof">屋面</option></select></label>
+<label>表面图案<select id="finish"><option value="brick">暖红砖纹</option><option value="oak">浅橡木纹</option><option value="fault">越界练习 · 红砖</option></select></label>
+</div></fieldset>
+<div class="grid">
+<section class="sheet" aria-label="图像比较">
+<fieldset id="viewer" disabled>
+<div id="tools" class="row"><button data-mode="compare" aria-pressed="true">滑动对比</button><button data-mode="mask" aria-pressed="false">选区</button><button data-mode="changes" aria-pressed="false">差异</button><button data-mode="candidate" aria-pressed="false">改版</button></div>
+<div id="stage"><canvas id="frame" width="1024" height="1024" aria-label="住宅立面材质对照图"></canvas></div>
+<div class="row" id="caption"><span>左侧父图</span><span>右侧改版</span></div>
+<input type="range" id="move" min="0" max="100" value="45" aria-label="分界线百分比">
+<div id="scale"><small>点击局部读取 RGB · 模拟图</small><button id="zoom" aria-pressed="true">显示全图</button></div>
+</fieldset>
+</section>
+<aside>
+<h2>选区内外核对</h2><p class="sample" id="description"></p>
+<div class="metrics"><div><small>选区像素</small><b id="selected">—</b></div><div><small>区内变化</small><b id="inside">—</b></div><div><small>区外变化</small><b id="outside">—</b></div></div>
+<div class="row"><span class="legend">区内变化</span><span class="legend orange">区外变化</span></div>
+<p id="hint" class="note" hidden></p>
+<div id="probe"><canvas id="detail" width="52" height="52" aria-label="改版局部"></canvas><div><b id="position">—</b><small id="values">正在核对图像…</small></div></div>
+<fieldset id="review" disabled>
+<h2 id="progress">区外逐项核对</h2>
+<div id="items" aria-label="区外变化区域"></div>
+<p id="region" class="muted"></p>
+<div id="entry">
+<label>判断<select id="decision"><option value="">请选择</option><option>疑似意外改动</option><option>边界混色</option><option>待辨认</option></select></label>
+<label>可见依据<input id="reason" type="text" maxlength="180" autocomplete="off" placeholder="只填写图像观察，不填个人资料"></label>
+<div class="row"><button id="record" class="primary">记录并继续</button><button id="undo">撤回上次</button><button id="discard">取消输入</button></div>
+<div class="row"><button id="save">导出记录</button><label class="file">恢复记录<input id="restore" type="file" accept=".json" aria-label="恢复本页记录"></label></div>
+</div>
+</fieldset>
+<p id="notice" role="status" aria-live="polite">核验中…</p>
+<small id="guide">观察仅留在本页，关闭前请导出记录。不会自动判断合格。</small>
+<fieldset id="exports" disabled><button data-save="parent">保存父图</button><button data-save="mask">保存选区</button><button data-save="candidate">保存改版</button><button data-save="changes">保存差异</button><button data-save="summary">核对清单</button></fieldset>
+<details><summary>来源与摘要</summary><code id="trace"></code></details>
+</aside>
+</div>
+<footer>R07a　·　W910-05　／　R04c 离线模拟父图，种子 42。选区源自标准图上的固定色块，未扩大至过渡像素。请勿用于真实模型评价或盲标。</footer>
+</main>
+<script id="bundle" type="application/json">/*BUNDLE*/</script>
+<script>/*SCRIPT*/</script>
+</html>
