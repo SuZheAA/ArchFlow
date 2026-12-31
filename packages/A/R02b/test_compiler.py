@@ -216,3 +216,50 @@ def test_malformed(b):
     with pytest.raises(InvalidBrief, match="/extra"):
         compile_brief(dict(b, extra=True), CAP)
     assert compile_brief(dict(b, subject=b["subject"]+"。"), CAP)["prompt"]["positive"] == EXPECTED
+
+
+@pytest.mark.parametrize("ref", [" ", "\t\r\n", "\u3000\u00a0", "\u200b", "\u3000\ufeff\u2060\t"])
+def test_blank_registration_ref_is_not_verified(ref):
+    view = deepcopy(SOURCE)
+    proof = view["verification"]
+    proof["registration_ref"] = ref
+    with pytest.raises(InvalidBrief) as error:
+        compile_brief(RECORDS[18], CAP, source=view, asset_sha256=proof["registered_sha256"])
+    assert set(error.value.problems) == {"/source/verification/registration_ref"}
+
+
+def test_registration_ref_is_preserved():
+    view = deepcopy(SOURCE)
+    view["verification"]["registration_ref"] = "  批次 / 导图  "
+    inputs = dict(source=view, asset_sha256=view["verification"]["registered_sha256"])
+    snapshot = compile_brief(RECORDS[18], CAP, **inputs)
+    assert replay(snapshot, CAP, **inputs) == snapshot["prompt"]
+    assert view["verification"]["registration_ref"] == "  批次 / 导图  "
+
+
+@pytest.mark.parametrize("field", ["subject", "avoid"])
+@pytest.mark.parametrize("empty", ["\u200b", "\u3000\ufeff\u2060\t", "\ud800", 1])
+def test_translation_requires_text_after_cleaning(b, field, empty):
+    brief = dict(b, avoid="水印")
+    rows = compile_brief(brief, LIVE)["segments"]
+    words = {row["key"]: "omit" if row["key"] == "avoid" else "house" for row in rows}
+    tr = dict(version="en-1", approved=True, zh_digest=digest(rows), segments=words)
+    original = compile_brief(brief, LIVE, translation=tr)
+    assert original["prompt"]["negative"] == "omit"
+    words[field] = empty
+    with pytest.raises(InvalidBrief) as fresh:
+        compile_brief(brief, LIVE, translation=tr)
+    with pytest.raises(InvalidBrief) as old:
+        replay(original, LIVE, translation=tr)
+    assert set(fresh.value.problems) == set(old.value.problems) == {"/translation/" + field}
+    assert original["prompt"]["negative"] == "omit" and words[field] == empty
+
+
+def test_translation_preserves_format_characters_with_text(b):
+    rows = compile_brief(b, CAP)["segments"]
+    words = {row["key"]: "house" for row in rows}
+    words["subject"] = "  court\u200byard  "
+    tr = dict(version="en-1", approved=True, zh_digest=digest(rows), segments=words)
+    snap = compile_brief(b, CAP, translation=tr)
+    assert replay(snap, CAP, translation=tr)["positive"].startswith("court\u200byard ")
+    assert words["subject"] == "  court\u200byard  "

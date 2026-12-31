@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Lock
 
 
 MODEL = "stabilityai/stable-diffusion-xl-base-1.0"
@@ -80,6 +81,35 @@ def _measure(python, model, texts):
     return json.loads(proc.stdout)
 
 
+_tokenizer_slot = Lock()
+_tokenizer_stopped = False
+
+
+def _guarded_measure(python, model, texts, before_measure):
+    """长度预览和正式检查共用单一进程槽，不排队保留待测文字。"""
+    from .compiler import TokenizerBusy, TokenizerStopped
+
+    global _tokenizer_stopped
+    if not _tokenizer_slot.acquire(blocking=False):
+        raise TokenizerBusy()
+    try:
+        if not _tokenizer_stopped:
+            # 获取分词槽后再执行调用方的授权检查。回调不进入子进程或请求正文。
+            if before_measure is not None:
+                before_measure()
+            try:
+                return _measure(python, model, texts)
+            except subprocess.CalledProcessError as exc:
+                # Windows STATUS_ACCESS_VIOLATION 的两种整数表示。
+                if exc.returncode not in (0xC0000005, -1073741819):
+                    raise
+                _tokenizer_stopped = True
+    finally:
+        _tokenizer_slot.release()
+    # 在异常处理范围外构造公开错误，避免保留子进程的原始输出。
+    raise TokenizerStopped()
+
+
 def _counter(texts, rows):
     if not isinstance(rows, list) or len(rows) != len(texts):
         raise ValueError("rows")
@@ -97,7 +127,7 @@ def _counter(texts, rows):
     return count
 
 
-def _counters(prompt, prefixes, pe_python, model_dir):
+def _counters(prompt, prefixes, pe_python, model_dir, before_measure):
     from .compiler import InvalidBrief
 
     texts = [prompt["positive"]]
@@ -106,17 +136,22 @@ def _counters(prompt, prefixes, pe_python, model_dir):
     texts.extend(prefix for _, prefix in prefixes)
     texts = list(dict.fromkeys(texts))
     try:
-        result = _measure(Path(pe_python), Path(model_dir), texts)
+        result = _guarded_measure(Path(pe_python), Path(model_dir), texts, before_measure)
         if not isinstance(result, dict) or set(result) != set(_FILES):
             raise ValueError("incomplete")
         counters = {(MODEL + "/" + sub, REVISION): _counter(texts, result[sub]) for sub in _FILES}
         # 第二套会把半角感叹号识别为特殊词元。两套独立计数，不比较编号或长度。
+    except InvalidBrief:
+        raise
     except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
-        raise InvalidBrief({"/tokenizers": "本机分词环境、文件或返回结果未通过核对"}) from None
-    return counters
+        # from None 只隐藏回溯显示，异常链仍可能保留子进程参数和输出。
+        pass
+    else:
+        return counters
+    raise InvalidBrief({"/tokenizers": "本机分词环境、文件或返回结果未通过核对"})
 
 
-def preview_lengths(snapshot, capability, *, pe_python, model_dir, **inputs):
+def preview_lengths(snapshot, capability, *, pe_python, model_dir, before_measure=None, **inputs):
     """评估同一文本用于固定 SDXL 分词器时的长度。不得作为原能力的排队记录。"""
     from .compiler import InvalidBrief, replay, _prefixes
 
@@ -125,7 +160,7 @@ def preview_lengths(snapshot, capability, *, pe_python, model_dir, **inputs):
     prefixes = list(_prefixes(snapshot["segments"], prompt["language"]))
     if not prefixes or prefixes[-1][1] != prompt["positive"]:
         raise InvalidBrief({"/segments": "分段与提示不符"})
-    counters = _counters(prompt, prefixes, pe_python, model_dir)
+    counters = _counters(prompt, prefixes, pe_python, model_dir, before_measure)
 
     def lengths(text):
         return [len(counters[(MODEL + "/" + sub, REVISION)](
@@ -136,7 +171,7 @@ def preview_lengths(snapshot, capability, *, pe_python, model_dir, **inputs):
                 negative=None if prompt["negative"] is None else lengths(prompt["negative"]))
 
 
-def checked_prompt(snapshot, capability, *, pe_python, model_dir, **inputs):
+def checked_prompt(snapshot, capability, *, pe_python, model_dir, before_measure=None, **inputs):
     """原样重放后计数。路径是受信启动参数，禁止从请求、模板或数据库读取。"""
     from .compiler import InvalidBrief, check_lengths, replay, _prefixes, _tokenizer_specs
 
@@ -147,7 +182,7 @@ def checked_prompt(snapshot, capability, *, pe_python, model_dir, **inputs):
         raise InvalidBrief({"/capability/model": "请核对固定的 SDXL 模型修订"})
     _tokenizer_specs(capability)
     segments = snapshot["segments"]
-    counters = _counters(prompt, _prefixes(segments, prompt["language"]), pe_python, model_dir)
+    counters = _counters(prompt, _prefixes(segments, prompt["language"]), pe_python, model_dir, before_measure)
     checks = check_lengths(prompt, capability, counters, segments=segments)
     return dict(prompt, token_checks=checks)
 

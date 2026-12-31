@@ -29,6 +29,16 @@ class InvalidBrief(ValueError):
         super().__init__("；".join(f"{k} {v}" for k, v in problems.items()))
 
 
+class TokenizerBusy(InvalidBrief):
+    def __init__(self):
+        super().__init__({"/tokenizers": "本机分词器正在使用，请稍后再试"})
+
+
+class TokenizerStopped(InvalidBrief):
+    def __init__(self):
+        super().__init__({"/tokenizers": "本机分词进程异常，当前服务已停止分词"})
+
+
 def guarded(fn):
     @wraps(fn)
     def safe(*args, **kwargs):
@@ -151,6 +161,8 @@ def compile_brief(brief, capability, *, source=None, asset_sha256=None, translat
                 conflicts["/source/" + field] = "请核对简报 /" + target
         if check["status"] != "verified":
             conflicts["/source/verification/status"] = "源视图尚未通过核验"
+        elif not clean(check["registration_ref"], "/source/verification/registration_ref"):
+            conflicts["/source/verification/registration_ref"] = "缺少有效的登记引用"
         if not asset_sha256 or asset_sha256 != check["registered_sha256"]:
             conflicts["/source/verification/registered_sha256"] = "原件与登记摘要不一致"
         if b["camera"]["mode"] == "source" and not source["camera"]:
@@ -172,10 +184,13 @@ def compile_brief(brief, capability, *, source=None, asset_sha256=None, translat
         if not isinstance(english, dict) or set(english) != {r["key"] for r in rows}:
             raise InvalidBrief({"/translation/segments": "请按当前分段完整确认"})
         for row in rows:
+            path = "/translation/" + row["key"]
             wording = english[row["key"]]
-            if not isinstance(wording, str) or not wording.strip():
-                raise InvalidBrief({"/translation/" + row["key"]: "请补充译文"})
-            row["en"] = clean(wording)
+            # 只有格式符的译段在清洗后为空，不能把已确认的排除项编译成空串。
+            text = clean(wording, path) if isinstance(wording, str) else ""
+            if not text:
+                raise InvalidBrief({path: "请补充译文"})
+            row["en"] = text
         lang = "en"
         positive = " ".join(r["en"] for r in rows if r["key"] != "avoid")
         negative = rows[-1]["en"] if b["avoid"] else None
