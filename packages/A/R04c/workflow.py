@@ -7,7 +7,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 from packages.A.R02b.compiler import digest, validate
 from packages.A.R16b.projects import ProjectError
-from packages.A.R16c.archive import MIGRATIONS as FILES
+from packages.A.R16c.archive import MIGRATIONS as FILES, check_rights
 from packages.A.R16e.jobs import Jobs, failure, uid, MIGRATIONS as RUNS
 from packages.A.R16f.adapters import LINE, profile
 from packages.A.R16g.templates import Templates, MIGRATIONS as BRIEFS
@@ -42,6 +42,9 @@ class ImageConfigurations(Configurations):
             raise ProjectError("VERSION_STALE")
         view = self.registry(pid, view_id)
         source = inspect_source(self.archive, pid, view, snap["brief"])
+        # 配置读取器可以保留旧登记。核实图像后，再从当前项目读回完整视图。
+        if digest(self.archive.view(pid, view_id)) != digest(source["view"]):
+            raise ProjectError("SOURCE_MISMATCH")
         request = dict(task="image_to_image", capability_id=CID, source_view_id=view_id,
                        input_asset_id=view["normalization"]["asset_id"], parent_result_id=None,
                        controls=[], prompt=snap["prompt"],
@@ -67,6 +70,23 @@ def simulate(raw, request):
     return out.getvalue()
 
 
+def _check_binding(run, request):
+    """规范摘要不能区分整数和等值小数。分别核对任务与配置中的离散参数。"""
+    try:
+        for source in (request, run["request"]):
+            version = source["brief"]["version"]
+            settings = source["settings"]
+            if (type(version) is not int or not 1 <= version < 2**53
+                    or type(settings) is not list or len(settings) != 1
+                    or settings[0]["name"] != "seed" or settings[0]["source"] != "explicit"
+                    or type(settings[0]["value"]) is not int or not 0 <= settings[0]["value"] < 2**32):
+                raise ProjectError("SOURCE_MISMATCH")
+        if run["request_sha256"] != digest(request):
+            raise ProjectError("SOURCE_MISMATCH")
+    except (KeyError, TypeError, ValueError, IndexError) as exc:
+        raise ProjectError("STATE_INCONSISTENT") from exc
+
+
 class _BoundJobs(Jobs):
     """每次写入持有 SQLite 写锁后再复核授权。禁止借旧任务重试不同的配置。"""
     def __init__(self, configs, key, request):
@@ -80,12 +100,25 @@ class _BoundJobs(Jobs):
             if digest(item["request"]) != digest(self.request):
                 raise ProjectError("VERSION_STALE")
             yield db
+            # 配置文件独立于数据库。提交前重新核对，失败时沿用父事务回滚。
+            self.configs._stored(pid, self.key)
+            # BEGIN IMMEDIATE 阻止其他写入，但处理回执和落盘时使用期仍可能结束。
+            # 在父事务提交前复核两份授权，异常沿用其回滚和未提交文件清理。
+            archive = self.configs.archive
+            normalized = archive._get(db, pid, self.request["input_asset_id"])
+            original = archive._get(db, pid, normalized["origin"]["parent_asset_id"])
+            check_rights(original["rights"])
+            check_rights(normalized["rights"])
 
     def _get(self, db, pid, rid):
         item = super()._get(db, pid, rid)
-        if item["run"]["request_sha256"] != digest(self.request):
-            raise ProjectError("SOURCE_MISMATCH")
+        _check_binding(item["run"], self.request)
         return item
+
+    def _writable(self, item):
+        # 同一幂等键的重交不经过 _get，也必须在写锁内复核。
+        _check_binding(item["run"], self.request)
+        super()._writable(item)
 
     def _store_output(self, db, run, png):
         row, result = super()._store_output(db, run, png)
@@ -100,12 +133,11 @@ class _BoundJobs(Jobs):
 
 
 def _closing_capability(flow, config):
-    """只给失败回执使用。旧编号须与原配置和原模板的能力摘要同时匹配。"""
+    """只给失败回执使用。无论是否换号，都要核对原配置和原模板。"""
     current = capability()
     q = config["request"]
     cid = q["capability_id"]
-    if cid == current["capability_id"]:
-        return current
+    # 编号相同也不能跳过声明、模板和提示复核。这里只加载原模板，不读取图片。
     expected = dict(current, capability_id=cid)
     if (config["mode"] != "simulated" or q["task"] != "image_to_image"
             or digest(config["capability"]) != digest(expected)):
@@ -181,8 +213,7 @@ class Workflow:
                 error["message"] = "标准图无法核验，请恢复与登记摘要一致的文件后再重试"
             class Failed(Jobs):
                 def _writable(ledger, item):
-                    if item["run"]["request_sha256"] != digest(request):
-                        raise ProjectError("SOURCE_MISMATCH")
+                    _check_binding(item["run"], request)
                     cap = _closing_capability(self, config)
                     Jobs(ledger.ws, simulated=[cap])._writable(item)
 

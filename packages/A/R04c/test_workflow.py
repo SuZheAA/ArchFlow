@@ -380,3 +380,48 @@ def test_unexpected_executor_exception_is_settled(tmp_path, monkeypatch, problem
     assert not check_if(flow, pid, brief, view, good)
     late = flow._bound(pid, key).receive(pid, rid, 1, "late", png=b"invalid")
     assert late["result"] == good["result"]
+
+
+@pytest.mark.parametrize("role,change", [
+    ("normalized", "normalized"), ("output", "normalized"), ("output", "output"),
+    ("normalized", "renamed"), ("output", "unrelated"),
+])
+def test_source_chain_changes_during_parent_read(tmp_path, monkeypatch, role, change):
+    import json
+    from pathlib import Path
+
+    flow, pid = project(tmp_path)
+    view, _, key = ready(flow, pid, "SU-P" if role == "output" else "RH-O")
+    orig = view["asset_id"]
+    norm = view["normalization"]["asset_id"]
+    aid = norm
+    if role == "output":
+        record, _ = flow.submit(pid, key, "read")
+        result = flow.execute(pid, key, record["run"]["run_id"], 1)
+        aid = result["output"]["asset_id"]
+    reader = w.Workflow(Projects(tmp_path, read_only=True).for_owner("local")).archive
+    expected = reader.read(pid, aid)
+    unrelated = flow.archive.add(pid, expected[1], "same.png", "自制", "local")["asset_id"]
+    read_bytes = Path.read_bytes
+    hits = []
+
+    def change_after_read(path):
+        data = read_bytes(path)
+        if path.name == orig:
+            hits.append(path.name)
+            if change == "renamed":
+                row = dict(expected[0], filename="new.png")
+                with flow.archive.ws.store.engine.begin() as db:
+                    db.exec_driver_sql("UPDATE assets SET record=? WHERE asset_id=?", (json.dumps(row), norm))
+            else:
+                target = {"normalized": norm, "output": aid, "unrelated": unrelated}[change]
+                flow.archive.revoke(pid, target)
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", change_after_read)
+    if change == "unrelated":
+        assert reader.read(pid, aid) == expected
+    else:
+        with pytest.raises(ProjectError, match="VERSION_STALE" if change == "renamed" else "AUTH_DENIED"):
+            reader.read(pid, aid)
+    assert hits == [orig]

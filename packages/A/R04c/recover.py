@@ -5,10 +5,9 @@ from pathlib import Path
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from packages.A.R02b.compiler import digest
 from packages.A.R16b.projects import ProjectError, Projects
 from packages.A.R16e.jobs import Jobs, failure, uid
-from .workflow import Workflow, _closing_capability, capability
+from .workflow import Workflow, _check_binding, _closing_capability, capability
 
 
 def confirm(flow, pid, key, rid, expected):
@@ -23,9 +22,9 @@ def confirm(flow, pid, key, rid, expected):
             config = flow.configs._stored(project, key)
             if (item["mode"] != "simulated" or config["mode"] != "simulated"
                     or run["project_id"] != project or run["run_id"] != run_id
-                    or run["request"]["task"] != "image_to_image"
-                    or run["request_sha256"] != digest(config["request"])):
+                    or run["request"]["task"] != "image_to_image"):
                 raise ProjectError("SOURCE_MISMATCH")
+            _check_binding(run, config["request"])
             attempts = run["attempts"]
             if (run["status"] != "running" or len(attempts) != expected
                     or attempts[-1]["attempt_no"] != expected

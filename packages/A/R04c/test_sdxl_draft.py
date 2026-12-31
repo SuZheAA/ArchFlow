@@ -157,3 +157,18 @@ def test_project_isolation(tmp_path, monkeypatch):
     with pytest.raises(ProjectError):
         draft.prepare(flow, other, key, dict(strength=.6), **PATHS)
     assert not Jobs(flow.archive.ws).list(other)
+
+
+@pytest.mark.parametrize("kind", ["absent", "invalid", "nested"])
+def test_manifest_public_error(tmp_path, monkeypatch, kind):
+    path = tmp_path / "synthetic-manifest.json"
+    monkeypatch.setattr(draft, "MANIFEST", path)
+    if kind == "invalid":
+        path.write_text("synthetic-invalid", encoding="utf8")
+    elif kind == "nested":
+        path.write_text("[" * 1600 + "]" * 1600, encoding="utf8")
+    with pytest.raises(InvalidBrief) as result:
+        draft.target()
+    assert result.value.problems == {"/base_weights": "VERSION_STALE"}
+    assert result.value.__cause__ is None
+    assert result.value.__context__ is None

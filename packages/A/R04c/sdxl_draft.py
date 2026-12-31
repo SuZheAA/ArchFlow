@@ -7,6 +7,7 @@ from pathlib import Path
 from packages.A.R02b import sdxl
 from packages.A.R02b.compiler import InvalidBrief, compile_brief, digest, guarded, validate
 from packages.A.R16b.projects import ProjectError
+from packages.A.R16f import worker_guard
 from .workflow import CID, capability
 
 # 对四个权重标识按文件名排序后取规范摘要。这里不读取权重本身。
@@ -25,8 +26,11 @@ def target():
         weights.sort(key=lambda x: x["file"])
         if digest(weights) != WEIGHTS:
             raise ValueError
-    except (OSError, TypeError, ValueError, KeyError, AttributeError):
-        raise InvalidBrief({"/base_weights": "VERSION_STALE"}) from None
+    except (OSError, TypeError, ValueError, KeyError, AttributeError, RecursionError):
+        weights = None
+    if weights is None:
+        # 不让文件路径或解析失败的原文随异常链返回。
+        raise InvalidBrief({"/base_weights": "VERSION_STALE"})
 
     def field(name, kind, maximum, default=None, minimum=0):
         return dict(name=name, type=kind, minimum=minimum, maximum=maximum, default=default,
@@ -90,16 +94,21 @@ def prepare(flow, pid, key, options, *, pe_python, model_dir, translation=None):
         cap = target()
         settings = _settings(cap, original["settings"][0]["value"], options)
         snapshot = compile_brief(stored["brief"], cap, translation=translation)
+
+        def recheck():
+            if (flow.configs.load(pid, key) != item
+                    or db.exec_driver_sql("PRAGMA data_version").scalar_one() != stamp):
+                raise ProjectError("VERSION_STALE")
+            worker_guard.ensure_available()
+
         prompt = sdxl.checked_prompt(snapshot, cap, pe_python=pe_python, model_dir=model_dir,
-                                     translation=translation)
+                                     translation=translation, before_measure=recheck)
         ref = item["reference"]
         view = ref["view"]
         request = dict(task="image_to_image", capability_id=cap["capability_id"],
                        source_view_id=view["source_view_id"], input_asset_id=view["normalization"]["asset_id"],
                        parent_result_id=None, brief=brief, prompt=prompt, settings=settings, controls=[])
-        if (flow.configs.load(pid, key) != item
-                or db.exec_driver_sql("PRAGMA data_version").scalar_one() != stamp):
-            raise ProjectError("VERSION_STALE")
+        recheck()
         plan = dict(stage="sdxl_draft", executable=False, project_id=pid, configuration=key,
                     template_sha256=stored["snapshot_sha256"], snapshot_sha256=snapshot["snapshot_sha256"],
                     original_sha256=ref["original_sha256"], normalized_sha256=ref["normalized_sha256"],

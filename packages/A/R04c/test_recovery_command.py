@@ -153,3 +153,37 @@ def test_changed_id_closes_only_the_old_attempt(tmp_path, monkeypatch, close, ca
         other.retry(pid, key, rid, 1)
     assert ledger.read(pid, rid) == saved
     assert ws.update(pid, expected=ws.open(pid)["updated_at"], archive=True)["status"] == "archived"
+
+
+@pytest.mark.parametrize("close", ["recover", "execute"])
+@pytest.mark.parametrize("field", ["template", "adapter"])
+@pytest.mark.parametrize("case", ["RH-O", "SU-P"])
+def test_same_id_requires_original_metadata(tmp_path, monkeypatch, close, field, case):
+    import rfc8785
+    from packages.A.R02b.compiler import digest
+
+    flow, pid = project(tmp_path)
+    _, _, key = ready(flow, pid, case)
+    original = flow.submit(pid, key, "lost")[0]
+    rid = original["run"]["run_id"]
+    config = flow.configs.load(pid, key)
+    if field == "template":
+        config["template_sha256"] = "b" * 64
+    else:
+        config["capability"]["adapter"]["version"] = "9.8"
+    other = digest(config)
+    assert other != key and digest(config["request"]) == original["run"]["request_sha256"]
+    ws = flow.archive.ws
+    with (ws.scope(pid, "tasks") / (other + ".json")).open("xb") as out:
+        out.write(rfc8785.dumps(config))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(w, "simulate", lambda *args: pytest.fail("错误配置不得生成图像"))
+        with pytest.raises(ProjectError, match="VERSION_STALE|SOURCE_MISMATCH"):
+            if close == "recover":
+                confirm(flow, pid, other, rid, 1)
+            else:
+                flow.execute(pid, other, rid, 1)
+    assert Jobs(ws).read(pid, rid) == original
+    assert confirm(flow, pid, key, rid, 1) == "failed"
+    assert Jobs(ws).read(pid, rid)["run"]["attempts"][0]["error"]["code"] == "INTERRUPTED"
