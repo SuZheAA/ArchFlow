@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw
 from packages.B.R04a.test_export_rhino import Viewport, vec
 from packages.B.R06b import fake_gh
 
-SKY = (157, 163, 170)
+SKY, GRID = (157, 163, 170), (255, 0, 0)
 FACES = [((0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)), ((0, 0, 0), (0, 1, 0), (0, 1, 1), (0, 0, 1)), ((0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1))]
 COLOURS = [(225, 225, 225), (200, 200, 200), (245, 245, 245)]
 
@@ -45,6 +45,7 @@ def install(monkeypatch, size=(1410, 744), objects=(), wireframe=False, stuck=Fa
     doc = fake_gh.install(monkeypatch, **host)
     rhino = sys.modules["Rhino"]
     viewport, shots = Viewport(size), []
+    viewport.ConstructionGridVisible = viewport.ConstructionAxesVisible = viewport.WorldAxesVisible = True
     doc.shapes += objects
     doc.Objects = Objects(doc, stuck)
 
@@ -55,34 +56,47 @@ def install(monkeypatch, size=(1410, 744), objects=(), wireframe=False, stuck=Fa
             self.FrustumRight = v.half_height * v.Size.Width / v.Size.Height
             self.FrustumLeft, self.CameraAngle = -self.FrustumRight, math.atan(v.half_height / v.near)
 
+    def shoot(shaded, grid):
+        before_shot(len(shots), viewport, doc)
+        shots.append(viewport)
+        im = Image.new("RGB", size, SKY)
+        pen = ImageDraw.Draw(im)
+        if grid:
+            pen.line((0, size[1] - 1, size[0], size[1] - 1), fill=GRID)
+        for o in doc.Objects:
+            if not isinstance(o.Geometry, fake_gh.Brep):
+                continue
+            a, b = o.Geometry.points
+
+            def at(unit):
+                p = viewport.WorldToClient(vec([a[i] + unit[i] * (b[i] - a[i]) for i in range(3)]))
+                return p.X, p.Y
+
+            for face, colour in zip(FACES, COLOURS):
+                pen.polygon([at(u) for u in face], fill=colour if shaded and not wireframe else None, outline="black")
+            for u in ((0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 1, 1)):  # 四个定位角各画一个圆点，便于自测自动量点
+                x, y = at(u)
+                pen.ellipse((round(x) - 6, round(y) - 6, round(x) + 6, round(y) + 6), fill="black")
+        return NS(Save=lambda path, kind: im.save(path, "PNG"))
+
     class Capture:
+        """冷启动实测：这个接口不理会视口的显示模式，出线框。"""
         def CaptureToBitmap(self, view):
-            before_shot(len(shots), viewport, doc)
-            shots.append(viewport)
-            im = Image.new("RGB", (self.Width, self.Height), SKY)
-            pen = ImageDraw.Draw(im)
-            for o in doc.Objects:
-                if not isinstance(o.Geometry, fake_gh.Brep):
-                    continue
-                a, b = o.Geometry.points
+            return shoot(False, self.DrawGrid or self.DrawAxes or self.DrawGridAxes)
 
-                def at(unit):
-                    p = viewport.WorldToClient(vec([a[i] + unit[i] * (b[i] - a[i]) for i in range(3)]))
-                    return p.X, p.Y
-
-                for face, colour in zip(FACES, COLOURS):
-                    pen.polygon([at(u) for u in face], fill=None if wireframe else colour, outline="black")
-                for u in ((0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 1, 1)):  # 四个定位角各画一个圆点，便于自测自动量点
-                    x, y = at(u)
-                    pen.ellipse((round(x) - 6, round(y) - 6, round(x) + 6, round(y) + 6), fill="black")
-            return NS(Save=lambda path, kind: im.save(path, "PNG"))
+    def capture_view(area, *args):
+        """冷启动实测：RhinoView 的两种重载中，只有显式传入显示模式的才着色。"""
+        assert (area.Width, area.Height) == size
+        if len(args) == 1:
+            return shoot(args[0] == "Shaded", viewport.ConstructionGridVisible or viewport.ConstructionAxesVisible or viewport.WorldAxesVisible)
+        grid, world_axes, cplane_axes = args
+        return shoot(False, grid or world_axes or cplane_axes)
 
     def save(path, options):
         Path(path).write_bytes(repr([getattr(o.Geometry, "points", None) for o in doc.Objects]).encode())
         return True
 
-    doc.Views, doc.Write3dmFile = NS(ActiveView=NS(ActiveViewport=viewport, Redraw=lambda: None)), save
-    rhino.RhinoApp.Wait = lambda: None
+    doc.Views, doc.Write3dmFile = NS(ActiveView=NS(ActiveViewport=viewport, Redraw=lambda: None, CaptureToBitmap=capture_view)), save
     rhino.Geometry = NS(Point3d=lambda *p: vec(p), Vector3d=lambda *p: vec(p))
     rhino.DocObjects.ObjectEnumeratorSettings = NS
     rhino.FileIO, rhino.DocObjects.ViewportInfo = NS(FileWriteOptions=lambda: None), Info

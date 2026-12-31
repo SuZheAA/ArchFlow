@@ -48,7 +48,7 @@ def inspect_image(raw, pixel_limit):
 
 
 def check_rights(rights):
-    if (rights["local_use"] != "allowed" or not (rights["authorization_ref"] or "").strip()
+    if (rights["local_use"] != "allowed" or not rights["authorization_ref"]
             or rights["revoked_at"] or (rights["expires_at"] and
             datetime.fromisoformat(rights["expires_at"]) <= datetime.now(timezone.utc))):
         raise ProjectError("AUTH_DENIED")
@@ -155,21 +155,10 @@ class Archive:
         raw = path.read_bytes()
         if sha256(raw).hexdigest() != row["sha256"]:
             raise ProjectError("DIGEST_MISMATCH")
-        self.confirm_read(pid, aid, row)
         return row, raw
-
-    def confirm_read(self, pid, aid, expected):
-        """耗时操作后用新读事务复核归属、时效与资产版本，不重读文件内容。"""
-        read_scope(self.ws, pid, "files")
-        with self.ws.store.engine.connect() as db:
-            current = self._get(db, pid, aid)
-        check_rights(current["rights"])
-        if current != expected:
-            raise ProjectError("VERSION_STALE")
 
     def revoke(self, pid, aid):
         read_scope(self.ws, pid, "files")
-        self.ws.store.require_write()
         with self.ws.store.engine.begin() as db:
             db.exec_driver_sql("BEGIN IMMEDIATE")
             row = self._get(db, pid, aid)

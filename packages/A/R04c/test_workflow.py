@@ -114,21 +114,6 @@ def test_revocation(tmp_path, at, monkeypatch):
             flow.archive.read(pid, output["asset_id"])
 
 
-def test_read_only_execution_stops_before_inference(tmp_path, monkeypatch):
-    flow, pid = project(tmp_path)
-    _, _, key = ready(flow, pid, "RH-P")
-    record, _ = flow.submit(pid, key, "once")
-    rid = record["run"]["run_id"]
-    reader = w.Workflow(Projects(tmp_path, read_only=True).for_owner("local"))
-    before = reader._bound(pid, key).read(pid, rid)
-    with monkeypatch.context() as patch:
-        patch.setattr(w, "simulate", lambda *_: pytest.fail("只读流程不得进入推理"))
-        with pytest.raises(ProjectError, match="READ_ONLY"):
-            reader.execute(pid, key, rid, 1)
-    assert reader._bound(pid, key).read(pid, rid) == before
-    assert flow.execute(pid, key, rid, 1)["run"]["effective_attempt_no"] == 1
-
-
 def test_retry_and_stale_receipt(tmp_path, monkeypatch):
     flow, pid = project(tmp_path)
     view, brief, key = ready(flow, pid, "RH-O")
@@ -167,106 +152,6 @@ def test_cross_project_stale_key_and_changed_bytes(tmp_path):
     target.write_bytes(b"broken")
     with pytest.raises(ProjectError, match="DIGEST_MISMATCH"):
         flow.submit(pid, key, "two")
-
-
-@pytest.mark.parametrize("case", ["RH-P", "SU-O"])
-@pytest.mark.parametrize("stage", ["load", "store"])
-def test_repaired_normalized_input_needs_explicit_retry(tmp_path, monkeypatch, case, stage):
-    flow, pid = project(tmp_path)
-    view, brief, key = ready(flow, pid, case)
-    record, created = flow.submit(pid, key, "same")
-    rid = record["run"]["run_id"]
-    assert created
-    path = flow.archive.ws.scope(pid, "files") / view["normalization"]["asset_id"]
-    intact = path.read_bytes()
-    broken = intact[:-1] + bytes([intact[-1] ^ 1])
-    original = w.simulate
-    before = set(path.parent.iterdir())
-
-    def changed_during_computation(data, request):
-        png = original(data, request)
-        path.write_bytes(broken)
-        return png
-
-    with monkeypatch.context() as patch:
-        if stage == "load":
-            path.write_bytes(broken)
-        else:
-            patch.setattr(w, "simulate", changed_during_computation)
-        with pytest.raises(ProjectError, match="DIGEST_MISMATCH"):
-            flow.execute(pid, key, rid, 1)
-    assert set(path.parent.iterdir()) == before
-    jobs = w.Jobs(flow.archive.ws)
-    failed = jobs.read(pid, rid)
-    first = failed["run"]["attempts"][0]
-    error = first["error"]
-    assert error["code"] == "DIGEST_MISMATCH" and error["stage"] == stage
-    assert error["retryable"] and failed["output"] is None
-    with pytest.raises(ProjectError, match="DIGEST_MISMATCH"):
-        flow.retry(pid, key, rid, 1)
-    assert jobs.read(pid, rid) == failed
-    path.write_bytes(intact)
-    reopened = w.Workflow(flow.archive.ws)
-    assert reopened.submit(pid, key, "same") == (failed, False)
-    other = reopened.configure(pid, brief["design_brief_id"], 1, view["source_view_id"], 77)
-    with pytest.raises(ProjectError, match="SOURCE_MISMATCH"):
-        reopened.retry(pid, other, rid, 1)
-    reopened.retry(pid, key, rid, 1)
-    with pytest.raises(ProjectError, match="STATE_INCONSISTENT"):
-        reopened.retry(pid, key, rid, 1)
-    result = reopened.execute(pid, key, rid, 2)
-    assert len(jobs.list(pid)) == 1
-    assert result["run"]["attempts"][0] == first
-    late = reopened._bound(pid, key).receive(pid, rid, 1, "late-after-repair", png=b"invalid")
-    assert late["result"] == result["result"] and late["output"] == result["output"]
-    assert late["run"]["effective_attempt_no"] == 2
-    assert late["run"]["attempts"][0]["late_receipt_ids"] == ["late-after-repair"]
-    assert result["run"]["effective_attempt_no"] == 2
-    assert not check_if(reopened, pid, brief, view, result)
-
-
-@pytest.mark.parametrize("damage", ["original", "original_during_compute", "registry", "revoked", "inference"])
-def test_standard_repair_does_not_override_other_failures(tmp_path, monkeypatch, damage):
-    flow, pid = project(tmp_path)
-    view, _, key = ready(flow, pid, "RH-P")
-    saved, _ = flow.submit(pid, key, "check")
-    rid = saved["run"]["run_id"]
-    if damage == "registry":
-        with flow.archive.ws.store.engine.begin() as db:
-            db.exec_driver_sql("UPDATE source_views SET record='{}' WHERE view_id=?",
-                               (view["source_view_id"],))
-    elif damage == "inference":
-        def fail(*args):
-            raise ProjectError("DIGEST_MISMATCH")
-        monkeypatch.setattr(w, "simulate", fail)
-    else:
-        aid = view["normalization"]["asset_id"] if damage == "revoked" else view["asset_id"]
-        path = flow.archive.ws.scope(pid, "files") / aid
-        intact = path.read_bytes()
-        if damage == "original_during_compute":
-            original = w.simulate
-
-            def corrupt_original(data, request):
-                png = original(data, request)
-                path.write_bytes(b"damaged")
-                return png
-
-            monkeypatch.setattr(w, "simulate", corrupt_original)
-        else:
-            path.write_bytes(b"damaged")
-    with pytest.raises(ProjectError, match="DIGEST_MISMATCH"):
-        flow.execute(pid, key, rid, 1)
-    jobs = w.Jobs(flow.archive.ws)
-    failed = jobs.read(pid, rid)
-    if damage in ("original", "original_during_compute", "revoked"):
-        path.write_bytes(intact)
-    if damage == "revoked":
-        flow.archive.revoke(pid, view["asset_id"])
-    else:
-        assert not failed["run"]["attempts"][0]["error"]["retryable"]
-    with pytest.raises(ProjectError, match="AUTH_DENIED" if damage == "revoked" else None):
-        flow.retry(pid, key, rid, 1)
-    assert jobs.read(pid, rid) == failed
 
 
 def test_transaction_rolls_back(tmp_path):

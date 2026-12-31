@@ -96,6 +96,15 @@ def test_full_run(batch):
     assert a[:2] == b[:2] and all(abs(p[1] - q[1]) > 10 for p, q in zip(a[2:], b[2:]))
 
 
+def test_cold_start_images_are_shaded_without_grid(batch):
+    """防止退回会出线框的截图接口。只查替身图，真实宿主按 README 复测。"""
+    folder, _ = batch
+    for label in ("R00", "R01"):
+        with Image.open(folder / f"{label}.png") as im:
+            colours = {c for _, c in im.getcolors()}
+        assert set(fake_pair.COLOURS) <= colours and fake_pair.GRID not in colours
+
+
 def test_records_satisfy_the_contract(batch):
     spec = importlib.util.spec_from_file_location("if_check", ROOT / "contracts/v1/check.py")
     checker = importlib.util.module_from_spec(spec)

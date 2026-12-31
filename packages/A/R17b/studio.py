@@ -15,7 +15,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from packages.A.R04c.workflow import Workflow, CID, capability
 from packages.A.R16b.projects import Projects, ProjectError
 from .preview import Preview, application
-from .studio_edges import EdgeRequest, preview
 
 
 class Submit(BaseModel):
@@ -26,25 +25,14 @@ class Submit(BaseModel):
     confirmed: bool
 
 
-def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_parents=(),
-           also_configurations=(), length_paths=None, draft_preview=False, input_preview=False, canny_preview=False):
+def studio(flow, pid, keys, port, token):
     """keys 只能由本机操作者指定。客户端不能增加素材、模板或适配器。"""
-    primary, alternatives = tuple(keys), tuple(also_configurations)
-    if not primary or not token:
+    sources = tuple(keys)
+    if not sources or not token:
         raise ProjectError("APPROVAL_MISSING")
-    sources = primary + tuple(key for _, key in alternatives)
-    if alternatives:
-        from .studio_templates import catalog
-        catalog(flow, pid, primary, sources, alternatives)
     panels = []
     app = application(panels, port, token)
     serial = Lock()
-    register = choices = None
-    if resume_parents and not allow_version_save:
-        raise ProjectError("APPROVAL_MISSING")
-    if allow_version_save:
-        from .studio_versions import install
-        register, choices = install(app, flow, pid, panels, serial, sources, resume_parents)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request, exc):
@@ -67,47 +55,18 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_par
             raise ProjectError("SOURCE_MISMATCH")
         return req, config["reference"]
 
-    if canny_preview and not input_preview:
-        raise ProjectError("REF_MISSING")
-    if input_preview and not draft_preview:
-        raise ProjectError("REF_MISSING")
-    if draft_preview:
-        if length_paths is None:
-            raise ProjectError("REF_MISSING")
-        from .studio_draft import install as install_draft
-        install_draft(app, flow, pid, sources, load, serial, length_paths, inputs=input_preview, canny=canny_preview)
-
-    if length_paths is not None:
-        from .studio_lengths import install as install_lengths
-        install_lengths(app, flow, pid, sources, load, serial, length_paths)
-
     @app.get("/api/studio/sources")
-    def count(menu: bool = False):
-        if menu and alternatives:
-            return catalog(flow, pid, primary, sources, alternatives, omit_denied=True)
+    def count():
         return len(sources)
 
     @app.get("/api/studio/source")
     def source(index: int):
         req, ref = load(index)
         view = ref["view"]
-        result = dict(configuration=sources[index], host=view["host"]["kind"],
-                      projection=view["projection"], sha256=ref["original_sha256"],
-                      version=req["brief"]["version"], prompt=req["prompt"]["positive"],
-                      seed=req["settings"][0]["value"], model=capability()["model"]["model_id"])
-        if length_paths is not None:
-            result["length_preview"] = True
-        if draft_preview:
-            result["draft_preview"] = True
-        if input_preview:
-            result["input_preview"] = True
-        if canny_preview:
-            result["canny_preview"] = True
-        if choices:
-            parents = choices(sources[index])
-            if parents:
-                result["parents"] = parents
-        return result
+        return dict(configuration=sources[index], host=view["host"]["kind"],
+                    projection=view["projection"], sha256=ref["original_sha256"],
+                    version=req["brief"]["version"], prompt=req["prompt"]["positive"],
+                    seed=req["settings"][0]["value"], model=capability()["model"]["model_id"])
 
     @app.get("/api/studio/image")
     def original(index: int):
@@ -116,14 +75,6 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_par
         if row["sha256"] != ref["original_sha256"]:
             raise ProjectError("DIGEST_MISMATCH")
         return Response(data, media_type=row["media_type"])
-
-    @app.post("/api/studio/edges")
-    def edges(body: EdgeRequest):
-        with serial:
-            if (body.source >= len(sources) or sources[body.source] != body.configuration
-                    or body.low >= body.high):
-                raise ProjectError("PARAMETER_INVALID")
-            return preview(flow.archive, pid, load, body)
 
     @app.post("/api/studio/submit")
     def submit(body: Submit):
@@ -136,10 +87,11 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_par
                                  req["source_view_id"], body.seed)
             item, created = flow.submit(pid, key, "studio-" + key)
             rid = item["run"]["run_id"]
+            if created:
+                flow.execute(pid, key, rid, 1)
             panel = Preview(flow, pid, key, rid)
-            state = panel.execute(1) if created else panel.read()
-            slot = next((i for i, p in enumerate(panels) if isinstance(p, Preview) and p.rid == rid),
-                        len(panels))
+            state = panel.read()
+            slot = next((i for i, p in enumerate(panels) if p.rid == rid), len(panels))
             if slot == len(panels):
                 panels.append(panel)
             current = state["attempts"][-1]
@@ -147,9 +99,6 @@ def studio(flow, pid, keys, port, token, *, allow_version_save=False, resume_par
                           status=current["status"], simulated=True)
             if current["status"] == "running":
                 result.update(project=pid, attempt=current["number"])
-            if register is not None and current["status"] == "succeeded":
-                register(slot, state["effective"], sources[body.source])
-                result.update(can_save=True, attempt=state["effective"])
             return result
 
     @app.get("/studio")
@@ -173,36 +122,7 @@ def main():
     cli.add_argument("records", nargs="+")
     cli.add_argument("--port", type=int, default=8731)
     cli.add_argument("--allow-simulated-write", action="store_true", required=True)
-    cli.add_argument("--also-configuration", nargs=2, action="append", default=[],
-                     metavar=("RECORD", "CONFIGURATION"),
-                     help="为所选记录开放同一模板的其他已存版本，须同视图同种子，可重复")
-    cli.add_argument("--sdxl-lengths", nargs=2, type=Path, metavar=("PE_PYTHON", "MODEL_ROOT"),
-                     help="启用本机 SDXL 长度预览，仅接受受信 PE 解释器和底模目录绝对路径")
-    cli.add_argument("--sdxl-canny", action="store_true",
-                     help="启用本机 Canny 条件张量核对，须启用 --sdxl-inputs")
-    cli.add_argument("--sdxl-inputs", action="store_true",
-                     help="启用独立 CPU 输入核对，须提供 --sdxl-draft，不加载权重")
-    cli.add_argument("--sdxl-draft", action="store_true",
-                     help="同时启用只读图生图草案，须提供 --sdxl-lengths")
-    cli.add_argument("--allow-version-save", action="store_true",
-                     help="仅在已准备好 R08a 的隔离库启用版本保存，不迁移数据库")
-    cli.add_argument("--resume-parent", nargs=2, action="append", default=[], metavar=("RECORD", "VERSION"),
-                     help="为已选任务指定完整的历史父版号，可重复，不自动选中")
     args = cli.parse_args()
-    if any(name not in args.records for name, _ in args.also_configuration):
-        cli.error("补充配置须绑定已选择的任务文件")
-    if args.resume_parent and (not args.allow_version_save or
-                               any(name not in args.records for name, _ in args.resume_parent)):
-        cli.error("恢复父版须启用版本保存并指定已选任务文件")
-    if args.sdxl_canny and not args.sdxl_inputs:
-        cli.error("核对边缘张量须启用输入核对")
-    if args.sdxl_inputs and not args.sdxl_draft:
-        cli.error("核对输入须启用草案")
-    if args.sdxl_draft and not args.sdxl_lengths:
-        cli.error("核对草案须提供本机分词路径")
-    if args.sdxl_lengths and any(not p.is_absolute() or p.anchor.startswith(("//", "\\\\"))
-                                 for p in args.sdxl_lengths):
-        cli.error("请使用本机 PE 解释器及模型目录绝对路径")
     root = args.root
     db = root / "isolated"
     if (not root.is_absolute() or not (db / "archflow.db").is_file()
@@ -228,17 +148,11 @@ def main():
             flow.configs.load(pid, key)
             Preview(flow, pid, key, run["run_id"]).read()
             keys.append(key)
-        token = token_urlsafe(32)
-        selected = dict(zip(args.records, keys))
-        parents = [(selected[name], version) for name, version in args.resume_parent]
-        also = [(selected[name], key) for name, key in args.also_configuration]
-        app = studio(flow, pid, keys, args.port, token, allow_version_save=args.allow_version_save,
-                     resume_parents=parents, also_configurations=also,
-                     length_paths=args.sdxl_lengths, draft_preview=args.sdxl_draft,
-                     input_preview=args.sdxl_inputs, canny_preview=args.sdxl_canny)
     except (ProjectError, SQLAlchemyError, sqlite3.DatabaseError, OSError, ValueError, TypeError, KeyError, AttributeError):
-        cli.error("读取失败，请核对项目、记录、授权和所需的库版本")
+        cli.error("读取失败，请核对项目、记录和授权")
     import uvicorn
+    token = token_urlsafe(32)
+    app = studio(flow, pid, keys, args.port, token)
     print(f"本机离线模拟 http://127.0.0.1:{args.port}/studio#{token}", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False, proxy_headers=False)
 

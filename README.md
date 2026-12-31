@@ -141,31 +141,3 @@ ArchFlow targets residential design exploration and teaching. Structural safety 
 ## License
 
 The repository is public. No open-source license has been granted. Follow the [collaboration rules](AGENTS.md) and use the [evidence review template](.github/ISSUE_TEMPLATE/evidence.md) to report discrepancies. Keep original university records, private drawings, credentials and personal data out of the repository.
-
-## Project branches
-
-The main branch contains the integrated design workspace. See [docs/design](https://github.com/SuZheAA/ArchFlow/tree/docs/design) for the architecture and research plans. The development branches below are separate work in progress.
-
-- [dev/gitlab-collaboration-hardening](https://github.com/SuZheAA/ArchFlow/tree/dev/gitlab-collaboration-hardening)
-- [dev/gpu-clip-limit](https://github.com/SuZheAA/ArchFlow/tree/dev/gpu-clip-limit)
-- [dev/r01b-batch-reconcile](https://github.com/SuZheAA/ArchFlow/tree/dev/r01b-batch-reconcile)
-- [dev/r02b-tokenizer-stop](https://github.com/SuZheAA/ArchFlow/tree/dev/r02b-tokenizer-stop)
-- [dev/r03c-resume](https://github.com/SuZheAA/ArchFlow/tree/dev/r03c-resume)
-- [dev/r04c-recheck-source-chain](https://github.com/SuZheAA/ArchFlow/tree/dev/r04c-recheck-source-chain)
-- [dev/r07a-material-proof](https://github.com/SuZheAA/ArchFlow/tree/dev/r07a-material-proof)
-- [dev/r07b-style-review](https://github.com/SuZheAA/ArchFlow/tree/dev/r07b-style-review)
-- [dev/r07c-light-pair](https://github.com/SuZheAA/ArchFlow/tree/dev/r07c-light-pair)
-- [dev/r08a-locate-decision](https://github.com/SuZheAA/ArchFlow/tree/dev/r08a-locate-decision)
-- [dev/r16b-preview-ready](https://github.com/SuZheAA/ArchFlow/tree/dev/r16b-preview-ready)
-- [dev/r16c-canonical-record](https://github.com/SuZheAA/ArchFlow/tree/dev/r16c-canonical-record)
-- [dev/r16e-audit-identity](https://github.com/SuZheAA/ArchFlow/tree/dev/r16e-audit-identity)
-- [dev/r16f-worker-queue](https://github.com/SuZheAA/ArchFlow/tree/dev/r16f-worker-queue)
-- [dev/r17a-publish](https://github.com/SuZheAA/ArchFlow/tree/dev/r17a-publish)
-- [dev/r17b-retry-reconcile](https://github.com/SuZheAA/ArchFlow/tree/dev/r17b-retry-reconcile)
-- [dev/r17b-save-receipt](https://github.com/SuZheAA/ArchFlow/tree/dev/r17b-save-receipt)
-- [dev/r17c-cancel-reopen](https://github.com/SuZheAA/ArchFlow/tree/dev/r17c-cancel-reopen)
-- [dev/r17c-parent-expiry](https://github.com/SuZheAA/ArchFlow/tree/dev/r17c-parent-expiry)
-- [docs/design](https://github.com/SuZheAA/ArchFlow/tree/docs/design)
-- [dev/shaded-capture](https://github.com/SuZheAA/ArchFlow/tree/dev/shaded-capture)
-- [dev/shaded-export](https://github.com/SuZheAA/ArchFlow/tree/dev/shaded-export)
-- [dev/pm-isolation](https://github.com/SuZheAA/ArchFlow/tree/dev/pm-isolation)
