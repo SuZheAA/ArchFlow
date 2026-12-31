@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>色板与体量 · ArchFlow</title>
+<style>
+*{box-sizing:border-box} [hidden]{display:none!important}
+body{margin:0;background:#f5f3ec;color:#1e3435;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+header{background:#173b3b;color:#fff}header>div,main{max-width:1340px;margin:auto;padding:18px clamp(14px,3vw,40px)}
+.brand,.tools,.head,.review{display:flex;flex-wrap:wrap;align-items:center;gap:10px;justify-content:space-between}
+.brand{font:600 13px/1.5 ui-monospace,monospace;letter-spacing:.09em;color:#cce1d6}
+h1{font-size:clamp(28px,3.4vw,44px);margin:9px 0 0;font-weight:600;line-height:1.3}
+h2{font-size:19px;margin:0}p{margin:4px 0}header p{color:#d0e0d8;font-size:14px}
+button,select,textarea,.import{color:inherit;background:white;border:1px solid #9dadaa;border-radius:5px;padding:8px 12px;font:inherit;max-width:100%}
+button,select,.import{cursor:pointer}button:hover,.import:hover{background:#e4ebe4}button[aria-pressed=true],.primary{color:#fff;background:#195952;border-color:#195952}
+.primary:hover{background:#163f3e}button:disabled{opacity:.5;cursor:wait}
+:focus-visible,.import:focus-within{outline:3px solid #cf5b24;outline-offset:3px}
+.tools{justify-content:flex-start;margin-bottom:14px}.tools label{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-weight:600}
+#status{margin-left:auto;color:#87421d;font-weight:600;overflow-wrap:anywhere}
+.grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(330px,1fr);gap:18px;align-items:start}
+article,aside{min-width:0;background:#fff;border:1px solid #d5d9cf;border-radius:9px;padding:clamp(12px,1.7vw,22px)}
+.stage{position:relative;aspect-ratio:1;overflow:hidden;background:#edf0ef;margin-top:12px}
+.layer{position:absolute;inset:0;overflow:hidden}.layer img{position:absolute;display:block}
+#split{position:absolute;top:0;bottom:0;border-left:2px solid white;box-shadow:0 0 2px #233}
+.tag{position:absolute;top:12px;padding:4px 10px;border-radius:3px;background:#163637e8;color:white;font-size:13px}
+.left{left:10px}.right{right:10px}
+input[type=range]{accent-color:#195952;width:100%;margin:16px 0 2px}
+.hint,small{font-size:13px;color:#506464}#swatch{width:100%;display:block;border-radius:5px;margin:12px 0 4px}
+.names{display:grid;grid-template-columns:repeat(8,1fr);text-align:center;font-size:12px}
+details{margin:14px 0 0;overflow-wrap:anywhere}summary{cursor:pointer;font-weight:600}
+dl{display:grid;grid-template-columns:5em minmax(0,1fr);margin:8px 0;font-size:13px}
+dd{margin:0 0 5px;font-family:ui-monospace,monospace}dt{color:#526863}
+.review{border-top:1px solid #dde1db;padding-top:14px;margin-top:16px}
+fieldset{margin:0;border:0;padding:12px 0 0;min-width:0}fieldset label{font-weight:600}
+textarea{display:block;margin-top:6px;resize:vertical;width:100%;min-height:56px;padding:6px 10px}
+.import{position:relative;display:inline-block}.import input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+footer{margin-top:18px;border-top:1px solid #ccd2cb;padding:14px 0;color:#506464}
+@media(max-width:840px){.grid{grid-template-columns:1fr}#status{margin:0;width:100%}.tools label{font-size:14px}}
+@media(max-width:410px){button,select,.import{padding:7px;font-size:14px}.tools{gap:7px}.tag{font-size:12px}}
+</style>
+</head>
+<body>
+<header><div>
+<div class="brand"><span>ARCHFLOW　/　R07b</span><span>离线练习　·　合成输入</span></div>
+<h1>色板与体量</h1>
+<p>用同一张模拟父图观察两套参照色。逐项检查体量、构图和风格。未调用生成模型。</p>
+</div></header>
+<main>
+<div class="tools">
+<label>视图<select id="view" disabled><option value="RH-P">Rhino · 透视</option><option value="RH-O">Rhino · 平行</option>
+<option value="SU-P">SketchUp · 透视</option><option value="SU-O">SketchUp · 平行</option></select></label>
+<label>参照<select id="palette" disabled><option value="clay">赭土</option><option value="tide">海青</option></select></label>
+<output id="status" role="status">正在核对图像和来源…</output>
+</div>
+<div class="grid" id="content" hidden>
+<article>
+<div class="head"><h2>同位置对照</h2><button id="zoom" aria-pressed="true">聚焦建筑</button></div>
+<div class="stage">
+<div class="layer"><img id="parent" alt="R04c 原模拟父图"></div>
+<div id="cover" class="layer"><img id="proof" alt="按参照色板重新着色的校样"></div>
+<div id="split"></div><span class="tag left" id="left">父图</span><span class="tag right" id="right">色板校样</span>
+</div>
+<input type="range" min="0" max="100" value="50" id="mix" aria-label="父图显示比例">
+<div class="head"><button id="before">仅父图</button><button id="half">各半</button><button id="after">仅校样</button></div>
+<p class="hint">拖动滑块或使用方向键。取消聚焦可检查完整画幅和留白。顶部模拟标记保留在全图内。</p>
+<details><summary>查看任务、参照及图像摘要</summary><dl id="trace"></dl></details>
+</article>
+<aside>
+<div class="head"><h2 id="title">参照色板</h2><small>自制八色参照</small></div>
+<img id="swatch" alt="从左至右为背景、屋面、正面、侧面、正窗、侧窗、门和描边">
+<div class="names"><span>背景</span><span>屋面</span><span>正面</span><span>侧面</span><span>正窗</span><span>侧窗</span><span>门</span><span>描边</span></div>
+<p id="coverage"></p>
+<div class="review"><h2>独立记录三项观察</h2><output id="count" aria-live="polite"></output></div>
+<p class="hint">每项选择判断并写下图像依据。只记录图上现象，不填写个人信息。允许暂存未完成的记录。</p>
+<div id="form"></div>
+<div class="review"><button class="primary" id="save">导出本组记录</button>
+<label class="import">恢复本组记录<input type="file" id="load" accept=".json,application/json"></label></div>
+<p id="notice" role="status"></p>
+<p class="hint">切换视图或色板会保留本页输入。关闭或刷新后清空。只可向同一份校样的空白组恢复记录。</p>
+</aside>
+</div>
+<footer>本页使用临时项目中的自造参照和模拟结果，不代表真实宿主、风格迁移质量或独立验收。静态副本不追踪后续撤权，仅用于合成练习。</footer>
+</main>
+<script id="data" type="application/json">/*BUNDLE*/</script>
+<script>/*SCRIPT*/</script>
+</body></html>
