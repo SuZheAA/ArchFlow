@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>住宅光影对照 · ArchFlow</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#182e34;--soft:#51646a;--line:#ccd4d1;--paper:#f4f4ef;--deep:#174d52}
+body{margin:0;background:var(--paper);font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;color:var(--ink)}
+main,header>div{width:min(1240px,94%);margin:auto}
+header{background:#142d33;color:white}
+header>div,.bar,.tools,.choices,.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+header>div,.bar{justify-content:space-between}
+header>div{padding:12px 0;font-size:13px;letter-spacing:.08em}
+header b{font-size:17px}header span{color:#ffda9f}
+main{padding:20px 0 30px}
+h1,h2,h3,p,figure,fieldset{margin:0}
+h1{font-size:clamp(23px,3vw,34px);font-weight:650;letter-spacing:.03em}
+h2{font-size:18px}
+small,footer,.tip{color:var(--soft);font-size:13px}
+fieldset{padding:0;min-width:0;border:0}
+button,select,input,.import{font:inherit;color:inherit;border-radius:7px;border:1px solid #b6c3c3;background:#fff;padding:7px 12px;max-width:100%;min-width:0}
+button,.import,select{cursor:pointer}
+button:hover,.import:hover{border-color:var(--deep)}
+button:focus-visible,select:focus-visible,input:focus-visible,.import:focus-within,canvas:focus-visible{outline:3px solid #d58130;outline-offset:2px}
+button:disabled{opacity:.5;cursor:default}
+button[aria-pressed=true],button.primary{color:#fff;background:var(--deep);border-color:var(--deep)}
+.choices label{display:grid;gap:2px;font-size:13px}.choices select{font-size:15px}
+.tools{margin:16px 0 12px;gap:7px}
+.tools .spacer{flex:1}
+#notice{color:#693817;background:#fff0d4;padding:9px 12px;margin-bottom:12px;border-left:4px solid #b46228}
+[hidden]{display:none!important}
+.plans,.review{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+figure,.sheet{background:white;border:1px solid var(--line);border-radius:12px;min-width:0}
+figure{overflow:hidden}
+figcaption,.foot{display:flex;justify-content:space-between;gap:7px;align-items:center;padding:10px 14px;flex-wrap:wrap}
+figcaption b:before{display:inline-block;content:"";background:#df9c41;width:13px;height:13px;border-radius:50%;margin-right:9px}
+figure+figure b:before{background:#4582ad}
+canvas{display:block;width:100%;height:clamp(280px,42vh,490px);background:#f1f4f1;cursor:crosshair;touch-action:pan-y}
+#lens{font-size:13px;padding:9px 0}
+.foot{font-variant-numeric:tabular-nums;font-size:13px}
+.foot strong{color:var(--deep)}
+.review{gap:14px;align-items:start}
+.sheet{padding:15px}.sheet>p,.sheet>.row{margin-top:9px}
+#why{flex:1 1 180px}
+#marks{display:grid;gap:6px;max-height:240px;overflow:auto;margin:10px 0}
+#marks button{text-align:left;overflow-wrap:anywhere;white-space:normal}
+#status{min-height:1.8em;color:#814221;margin:5px 0}
+.import{position:relative;overflow:hidden}
+.import input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+summary{cursor:pointer;font-weight:600}
+details{margin-top:12px;padding:10px 0;border-top:1px solid var(--line)}
+code{display:block;font:13px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 0}
+footer{padding:14px 0}
+@media(max-width:760px){
+  .plans,.review{grid-template-columns:minmax(0,1fr);gap:10px}
+  .tools .spacer{display:none}
+  .choices{gap:7px}.choices label{max-width:100%}
+  canvas{height:clamp(235px,70vw,390px)}
+  .tools button,.sheet button,.import{padding:7px 9px;font-size:14px}
+  figcaption,.foot{padding:7px 10px}
+  main{padding-top:12px}
+}
+</style>
+<header><div><b>ARCHFLOW　/　07 C</b><span>合成校样　·　仅供离线练习</span></div></header>
+<main>
+<div class="bar">
+<div><h1>住宅光影对照</h1><p class="tip">同一模拟父图，两组光向。点击任一图，同步定位另一侧。</p></div>
+<fieldset id="inputs" disabled><div class="choices">
+<label>投影视图<select id="view"><option value="RH-P">Rhino · 透视</option><option value="RH-O">Rhino · 平行</option><option value="SU-P">SketchUp · 透视</option><option value="SU-O">SketchUp · 平行</option></select></label>
+<label>对照组<select id="exercise"><option value="normal">双光向校样</option><option value="exercise">错影与伪影练习</option></select></label>
+</div></fieldset>
+</div>
+<fieldset id="viewer" disabled>
+<div class="tools">
+<button data-mode="pair" aria-pressed="true">并列对照</button><button data-mode="ground" aria-pressed="false">预期投影</button><button data-mode="parent" aria-pressed="false">共同父图</button>
+<span class="spacer"></span>
+<button id="spot">轮看投影差异</button><button id="toggle" aria-pressed="true">隐藏标线</button>
+<select id="zoom" aria-label="两图同步缩放"><option value="0">完整画面</option><option value="1" selected>住宅取景</option><option value="2">局部 2×</option><option value="4">局部 4×</option><option value="8">局部 8×</option></select>
+</div>
+<p id="notice" hidden>练习反例　B 图故意沿用 A 的地面阴影，墙面另有一处异色。可切换「预期投影」检查两张图的光向。统计仍为预期值。 <button id="artifact">定位练习异色块</button></p>
+<div class="plans">
+<figure><figcaption><b>A　暖色侧光</b><small><span id="dirA"></span></small></figcaption>
+<canvas id="left" tabindex="0" aria-label="左侧光影图，可按方向键定位"></canvas><div class="foot"><strong id="countA"></strong><span id="rgbA"></span></div></figure>
+<figure><figcaption><b>B　冷色侧光</b><small><span id="dirB"></span></small></figcaption>
+<canvas id="right" tabindex="0" aria-label="右侧光影图，可按方向键定位"></canvas><div class="foot"><strong id="countB"></strong><span id="rgbB"></span></div></figure>
+</div>
+<div id="lens" class="bar"><b id="point"></b><span id="context"></span><span>方向键逐像素移动，按住 Shift 每次移动十像素。</span></div>
+</fieldset>
+<div class="review">
+<section class="sheet">
+<h2>标记观察位置</h2>
+<p class="tip">在并列对照中点击问题点，记录可见现象。图上的标线不会写入导出图。</p>
+<fieldset id="editor" disabled>
+<div class="row" style="margin-top:10px">
+<select id="side" aria-label="观察图"><option>A</option><option>B</option></select>
+<select id="category" aria-label="现象"><option value="">选择现象</option><option>阴影冲突</option><option>生成伪影</option><option>待辨认</option></select>
+<input id="why" autocomplete="off" maxlength="180" placeholder="可见依据，不填个人信息" aria-label="观察依据">
+</div>
+<p id="status" role="status">核对来源与图片摘要…</p>
+<div class="row"><button id="add" class="primary">记录此处</button><button id="clear">取消输入</button><button id="undo">撤回上次</button></div>
+</fieldset></section>
+<section class="sheet">
+<div class="bar"><h2 id="total">本组记录</h2><small>关闭前请分别导出</small></div>
+<fieldset id="notes" disabled>
+<div id="marks"></div>
+<div class="row"><button id="save">导出观察</button><label class="import">恢复观察<input id="restore" type="file" accept=".json" aria-label="恢复观察"></label></div>
+</fieldset></section>
+</div>
+<details><summary>光照方法、来源与导出</summary>
+<p>两个方向均从物表指向光源，世界 Z 轴向上。按像素中心反投到地面，再向光源发射射线判断体块遮挡。预期投影以白色表示可见受影像素，未将留边、门窗或墙面算入地面。界面取色始终来自对应校样。</p>
+<p>色调与亮度用于演示，不换算实际照度、时刻或日照时长。两幅图共享 R04c 自造父图。记录与每组绑定，刷新即清空。摘要不证明作者身份。</p>
+<code id="trace"></code>
+<fieldset id="exports" disabled><div class="row">
+<button data-file="left">A 图</button><button data-file="right">B 图</button><button data-file="parent">父图</button><button data-file="maskA">A 预期投影</button><button data-file="maskB">B 预期投影</button><button data-file="manifest">校样清单</button>
+</div></fieldset>
+</details>
+<footer>W910-07　/　四个来源均为自造夹具。没有使用真实模型、实地日照数据或人员盲标。不得将练习记录用于正式评价。</footer>
+</main>
+<script id="bundle" type="application/json">/*BUNDLE*/</script>
+<script>/*SCRIPT*/</script>
+</html>
