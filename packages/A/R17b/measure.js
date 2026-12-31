@@ -9,39 +9,55 @@ let menu, images, stopped = false, busy = false;
 let slot = 0, index = 0, scale, left, top, drag;
 const current = () => points[slot][index];
 
+let until, timer;
 function stop() {
   stopped = true;
+  clearTimeout(timer);
   panel.disabled = true;
-  $('save').disabled = true;
-  images = null;
+  $('save').disabled = $('confirm').disabled = true;
+  $('confirm').checked = false;
+  menu = images = drag = null;
+  points.forEach(row => row.fill(undefined));
   canvas.width = 1;
   $('point').replaceChildren();
-  $('xy').textContent = '';
+  for (const id of ['xy', 'host', 'progress']) $(id).textContent = '';
   $('status').textContent = '核验失败、授权到期或页面已关闭。请重新打开本机链接。';
 }
+function remaining() {
+  return until ? Math.min(until.wall - Date.now(), until.tick - performance.now()) : Infinity;
+}
+function allowed() {
+  if (!stopped && remaining() <= 0) stop();
+  return !stopped;
+}
+function watch() {
+  clearTimeout(timer);
+  if (allowed() && until) timer = setTimeout(watch, Math.max(1, Math.min(1000, remaining())));
+}
 function active() {
-  if (!stopped && menu?.expires != null && Date.now() >= menu.expires * 1000) stop();
-  return !stopped && !busy && !!images;
+  return allowed() && !busy && !!images;
 }
 window.addEventListener('pagehide', stop);
-setInterval(active, 1000);
+window.addEventListener('pageshow', watch);
+document.addEventListener('visibilitychange', watch);
 
 async function read(id) {
+  if (!allowed()) throw Error();
   const r = await fetch('/api/points/' + id, {headers:{'X-Preview':token}, cache:'no-store'});
-  if (!r.ok || stopped) throw Error();
+  if (!r.ok || !allowed()) throw Error();
   return r;
 }
 async function original(i) {
   const r = await read(i), view = menu.views[i];
   const bytes = await r.arrayBuffer();
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  if (r.headers.get('X-Source') !== view.binding ||
+  if (!allowed() || r.headers.get('X-Source') !== view.binding ||
       Array.from(hash, b => b.toString(16).padStart(2, '0')).join('') !== view.sha256) throw Error();
   const img = new Image();
   img.src = URL.createObjectURL(new Blob([bytes], {type:'image/png'}));
   try {
     await img.decode();
-    if (img.naturalWidth !== view.width || img.naturalHeight !== view.height) throw Error();
+    if (!allowed() || img.naturalWidth !== view.width || img.naturalHeight !== view.height) throw Error();
     return img;
   } finally { URL.revokeObjectURL(img.src); }
 }
@@ -150,7 +166,7 @@ canvas.onkeydown = e => {
   if (active() && step && current()) {
     e.preventDefault();
     setPoint(current().map((x,i) => x + step[i]*.25));
-    center(...current());
+    if (current()) center(...current());
   }
 };
 canvas.onpointerdown = e => {
@@ -199,8 +215,41 @@ $('save').onclick = async () => {
   } catch { stop(); }
 };
 
+// 在申请原图前核对两份登记。投影切换和点位索引按这个固定顺序工作。
+function checkMenu(data) {
+  if (data.format !== 'archflow.source-points.1' || !Array.isArray(data.views) ||
+      data.views.length !== 2 || !Object.hasOwn(data, 'expires') ||
+      (data.expires !== null && (!Number.isFinite(data.expires) ||
+        data.expires * 1000 <= Date.now() || data.expires * 1000 > Number.MAX_SAFE_INTEGER))) throw Error();
+  const [first, second] = data.views;
+  if (!['rhino', 'sketchup'].includes(first.host) || first.host !== second.host ||
+      first.projection !== 'perspective' || second.projection !== 'orthographic' ||
+      first.binding === second.binding) throw Error();
+  for (const view of data.views) {
+    if (!Array.isArray(view.labels) || view.labels.length !== 4 || new Set(view.labels).size !== 4 ||
+        !view.labels.every(name => typeof name === 'string' && name.trim()) ||
+        ![view.binding, view.sha256].every(id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id)) ||
+        ![view.width, view.height].every(n => Number.isSafeInteger(n) && n > 0)) throw Error();
+  }
+}
+
 async function start() {
-  menu = await (await read('info')).json();
+  // 从请求登记前开始计时。初读、取图与解码不能因系统时间回拨而延长期限。
+  const tick = performance.now(), wall = Date.now();
+  const reply = await read('info');
+  const data = await reply.json();
+  if (stopped) return;
+  checkMenu(data);
+  if (data.expires !== null) {
+    const raw = reply.headers.get('X-Preview-Remaining-Ms');
+    const budget = Number(raw);
+    if (raw !== null && (!Number.isSafeInteger(budget) || budget <= 0)) throw Error();
+    const end = Math.min(data.expires * 1000, raw === null ? Infinity : wall + budget);
+    until = {wall:end, tick:tick + (end - wall)};
+    watch();
+    if (stopped) return;
+  }
+  menu = data;
   const pair = [await original(0), await original(1)];
   if (stopped) return;
   images = pair;

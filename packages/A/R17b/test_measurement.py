@@ -123,3 +123,50 @@ def test_record(tmp_path):
         rows[0]["points"][0] = bad
         with pytest.raises(ValueError):
             compare(items, encode())
+
+
+@pytest.mark.parametrize("slot", ["info", "0", "1"])
+@pytest.mark.parametrize("phase", ["before_read", "during_read", "forward_then_back", "fresh_page", "unlimited"])
+def test_measure_elapsed_budget(monkeypatch, slot, phase):
+    """用进程内合成数据核对同一服务的期限，不修改系统时钟。"""
+    from types import SimpleNamespace
+    from packages.A.R17b import measurement as m
+
+    clock = dict(wall=1000., tick=30.)
+    monkeypatch.setattr(m, "time", lambda: clock["wall"], raising=False)
+    monkeypatch.setattr(m, "monotonic", lambda: clock["tick"], raising=False)
+    flow = SimpleNamespace(archive=SimpleNamespace(ws=SimpleNamespace(store=SimpleNamespace(read_only=True))))
+
+    def pair(*args):
+        if phase == "during_read":
+            clock.update(wall=900., tick=40.)
+        return [({"binding": "demo"}, b"test", {})] * 2, None if phase == "unlimited" else 1010.
+
+    monkeypatch.setattr(m, "load_pair", pair)
+    app = measure(flow, "demo", ("p", "o"), 8731, AUTH["X-Preview"])
+
+    async def check():
+        url = "/api/points/"
+        async with client(app) as c:
+            c.headers.update(AUTH)
+            if phase == "forward_then_back":
+                clock.update(wall=1009., tick=31.)
+                assert (await c.get(url + "info")).status_code == 200
+                clock.update(wall=950., tick=32.)
+            elif phase == "fresh_page":
+                clock.update(wall=900., tick=36.)
+                menu = await c.get(url + "info")
+                assert menu.status_code == 200 and menu.json()["expires"] == 1010.
+                assert menu.headers["X-Preview-Remaining-Ms"] == "4000"
+                assert (await c.get(url + slot)).status_code == 200
+                clock.update(wall=900., tick=40.)
+            elif phase != "during_read":
+                clock.update(wall=900., tick=40.)
+            result = await c.get(url + slot)
+            if phase == "unlimited":
+                assert result.status_code == 200
+                assert (await c.get(url + "info")).json()["expires"] is None
+            else:
+                assert result.status_code == 409 and not result.content
+
+    asyncio.run(check())

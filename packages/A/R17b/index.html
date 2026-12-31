@@ -17,6 +17,7 @@
 <button id="refresh">刷新</button>
 </section>
 <p id="detail"></p>
+<p id="menuStatus" role="status" hidden></p>
 <div id="compare" hidden>
   <label>对照内容 <select id="peer"></select></label>
   <small>仅对照已打开的模拟版本。两版需宿主、投影和原图字节一致。</small>
@@ -32,6 +33,7 @@
 </section>
 <div class="feedback">
 <span id="status" role="status">正在读取任务…</span>
+<button id="stop" type="button" hidden>停止等待</button>
 <button id="retry" hidden>新建尝试并重试</button>
 <p id="guidance" role="status" hidden></p>
 </div>

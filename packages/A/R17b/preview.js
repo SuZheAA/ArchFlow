@@ -32,10 +32,11 @@ const figures = ['original','output'].map(id => {
       container.querySelector('small').textContent='';
       zoom(false);
     },
-    async show(blob, size, epoch) {
+    async prepare(blob) {
       image.src = URL.createObjectURL(blob);
       await image.decode();
-      if (menuEpoch!==epoch) return;
+    },
+    reveal(size) {
       container.querySelector('small').textContent = size.width+' × '+size.height;
       image.hidden = button.disabled = false;
     }
@@ -47,7 +48,7 @@ const fixes=new Map([
   ['SOURCE_MISMATCH','核对宿主视图、相机与原图的对应关系。'],
   ['DIGEST_MISMATCH','用备份核对文件摘要，保留原登记记录。'],
   ['REF_MISSING','核对来源、模板版本和引用是否完整。'],
-  ['VERSION_STALE','核对当前模板与模型能力版本。'],
+  ['VERSION_STALE','核对来源视图、相机参数，以及模板和模型能力版本。'],
   ['AUTH_DENIED','先核实素材使用授权。'],
   ['OUT_OF_MEMORY','检查可用内存。'],
   ['STORAGE_FAILED','检查剩余空间和写入权限。'],
@@ -99,6 +100,38 @@ function comparable(data) {
     data.simulated===true && data.output && !data.retryable &&
     data.selected===data.effective && data.attempts[data.selected-1]?.status==='succeeded';
 }
+// 比较两次返回的 JSON，字段顺序不影响判定，尝试和参数数组仍按原顺序核对。
+function sameRecord(a,b) {
+  if(a===b) return true;
+  if(!a || !b || typeof a!=='object' || typeof b!=='object' ||
+      Array.isArray(a)!==Array.isArray(b)) return false;
+  const keys=Object.keys(a);
+  return keys.length===Object.keys(b).length &&
+    keys.every(key=>Object.hasOwn(b,key) && sameRecord(a[key],b[key]));
+}
+// 未知来源不能按另一种宿主或投影显示。旧回执允许未记录提示版本。
+// 两次一致的回包也可能都指向另一次尝试。先核对请求和账本，再取图。
+function checkView(data, requested=null) {
+  const {attempts,selected,effective,retryable}=data;
+  if(!Array.isArray(attempts) || !attempts.length || !Number.isSafeInteger(selected) ||
+     selected<1 || selected>attempts.length || selected!==(requested ?? attempts.length))
+    throw Error('attempt');
+  for(const [index,row] of attempts.entries()) {
+    if(row.number!==index+1 || typeof row.status!=='string' || !Object.hasOwn(labels,row.status) ||
+       (index<attempts.length-1 && row.status!=='failed') ||
+       !Number.isSafeInteger(row.late) || row.late<0 ||
+       (row.status==='running' && row.late!==0)) throw Error('attempt');
+  }
+  const last=attempts.at(-1);
+  if(effective!==(last.status==='succeeded'?last.number:null) ||
+     Boolean(data.output)!==(effective===selected) || typeof retryable!=='boolean' ||
+     (retryable && (selected!==last.number || last.status!=='failed' ||
+       data.archived || data.stale || data.version!=null))) throw Error('attempt');
+  if(!['rhino','sketchup'].includes(data.host) ||
+     !['perspective','orthographic'].includes(data.projection) ||
+     (data.brief_version!=null &&
+      (!Number.isSafeInteger(data.brief_version) || data.brief_version<1))) throw Error('view');
+}
 function sameView(a,b) {
   return a.host===b.host && a.projection===b.projection;
 }
@@ -124,13 +157,76 @@ function describeInputs(report, left, right) {
   }
   return rows;
 }
+async function verifyImage(blob,expected) {
+  if(!blob || typeof expected!=='string' || !/^[0-9a-f]{64}$/.test(expected))
+    throw Error('digest');
+  const bytes=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
+  const actual=Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('');
+  if(actual!==expected) throw Error('digest');
+}
 async function sameBytes(a,b) {
   if (a.size!==b.size) return false;
   const [first,second]=await Promise.all([a.arrayBuffer(),b.arrayBuffer()]);
   const other=new Uint8Array(second);
   return new Uint8Array(first).every((v,i)=>v===other[i]);
 }
-let menuEpoch=0;
+// 绝对到期时刻与从发起请求算起的剩余时长，取先到的一项。
+// 仅对本机已得到的有效期设定计时，不轮询授权或自动重新请求。
+function windowLimit() {
+  let wall=Infinity, tick=Infinity;
+  function left() {
+    return Math.min(wall-Date.now(),tick-performance.now());
+  }
+  function include(response,start) {
+    const end=response.headers.get('X-Preview-Expires-Ms');
+    const remaining=response.headers.get('X-Preview-Remaining-Ms');
+    const positive=s=>/^[1-9]\d*$/.test(s) && Number.isSafeInteger(Number(s));
+    if(end!=='none' || remaining!=='none') {
+      if(!positive(end) || !positive(remaining) || Number(remaining)>Number(end))
+        throw Error('limit');
+      wall=Math.min(wall,Number(end));
+      tick=Math.min(tick,start+Number(remaining));
+    }
+    if(left()<=0) throw Error('expired');
+  }
+  return {include,left};
+}
+let visible=null;
+function watch(limits,expired) {
+  let timer;
+  function cancel() {
+    clearTimeout(timer);
+    window.removeEventListener('focus',check);
+    document.removeEventListener('visibilitychange',check);
+  }
+  function check() {
+    clearTimeout(timer);
+    const delay=limits.left();
+    if(delay<=0) {
+      cancel();
+      expired();
+    } else if(Number.isFinite(delay)) {
+      timer=setTimeout(check,Math.min(2147483647,Math.ceil(delay)));
+    }
+  }
+  window.addEventListener('focus',check);
+  document.addEventListener('visibilitychange',check);
+  check();
+  return cancel;
+}
+function expireDisplay(epoch) {
+  if(epoch!==menuEpoch) return;
+  clear();
+  attempt.replaceChildren();
+  status.textContent='预览授权已到期，已清空图像和记录。请刷新核对。';
+}
+let menuWatch=null;
+let menuEpoch=0, menuController=null;
+const menuStatus=$('menuStatus');
+function menuMessage(message) {
+  menuStatus.textContent=message;
+  menuStatus.hidden=!message;
+}
 async function labelVersions(id, data, selected) {
   const epoch=menuEpoch;
   function label(option, value) {
@@ -138,27 +234,85 @@ async function labelVersions(id, data, selected) {
       option.textContent='任务 '+(option.index+1)+' · '+value.slice(0,8);
   }
   label(slot.options[Number(id)],data.version);
-  for (const option of slot.options) {
-    if (option.value===id) continue;
-    if (menuEpoch!==epoch) return;
-    try {
-      const other=await (await api(option.value)).json();
-      if (menuEpoch!==epoch) return;
-      label(option,other.version);
-      if (option.value!==selected && comparable(data) && comparable(other) &&
-          data.version!==other.version && sameView(data,other)) {
+  if (selected) label(slot.options[Number(selected)],peer.selectedOptions[0].dataset.version);
+  const options=[...slot.options].filter(o=>o.value!==id && o.value!==selected);
+  if (!options.length) return;
+  // 另行核对可选版本。切换或超时只结束这次菜单读取，不撤销已核验的当前画面。
+  const controller=new AbortController();
+  menuController=controller;
+  const start=Date.now(), tick=performance.now(), limit=30000;
+  const limits=windowLimit();
+  function expireMenu() {
+    if(epoch!==menuEpoch) return;
+    controller.abort();
+    for(const option of options) option.textContent='任务 '+(option.index+1);
+    for(const option of [...peer.options])
+      if(option.value && option.value!==selected) option.remove();
+    $('compare').hidden=!selected;
+    menuMessage('其他版本的显示时间已到，请刷新重查。');
+  }
+  let different=0, incomplete=false;
+  menuMessage('正在核对其他版本…');
+  function cancel() {
+    if (epoch!==menuEpoch || controller.signal.aborted) return;
+    controller.abort();
+    menuMessage('其他版本核对超时，仅列出已核对项。可刷新重查。');
+  }
+  function stale() {
+    if (Date.now()-start>=limit || performance.now()-tick>=limit) cancel();
+    return epoch!==menuEpoch || controller.signal.aborted;
+  }
+  const timer=setTimeout(cancel,limit);
+  try {
+    for (const option of options) {
+      if (stale()) return;
+      try {
+        const sent=performance.now();
+        const reply=await api(option.value,'GET',controller.signal);
+        const other=await reply.json();
+        if (stale()) return;
+        limits.include(reply,sent);
+        menuWatch?.();
+        menuWatch=watch(limits,expireMenu);
+        if (stale()) return;
+        checkView(other);
+        label(option,other.version);
+        if (!comparable(data) || !comparable(other) ||
+            data.version===other.version || !sameView(data,other)) continue;
+        if (typeof other.original_sha256!=='string' || !/^[0-9a-f]{64}$/.test(other.original_sha256)) {
+          incomplete=true;
+          continue;
+        }
+        if (other.original_sha256!==data.original_sha256) {
+          different++;
+          continue;
+        }
         const item=new Option(option.textContent,option.value);
         item.dataset.version=other.version;
         peer.add(item);
         $('compare').hidden=false;
+      } catch {
+        if (stale()) return;
+        incomplete=true;
       }
-    } catch {
-      // A denied record keeps its neutral task number.
     }
+    if (!stale()) menuMessage([
+      different?'已从对照列表排除 '+different+' 个原图摘要不同的版本。':'',
+      incomplete?'部分任务未能核对，可刷新重查。':''
+    ].join(' ').trim());
+  } finally {
+    clearTimeout(timer);
+    if (menuController===controller) menuController=null;
   }
 }
 function clear() {
   ++menuEpoch;
+  visible?.();
+  menuWatch?.();
+  visible=menuWatch=null;
+  menuController?.abort();
+  menuController=null;
+  menuMessage('');
   for (const option of slot.options) option.textContent='任务 '+(option.index+1);
   figures.forEach(f=>{f.reset();f.caption(false)});
   peer.replaceChildren(new Option('原始导图',''));
@@ -179,27 +333,84 @@ function clear() {
   guidance.textContent='';
   retry.hidden=true;
 }
-async function api(path, method='GET') {
-  const r=await fetch('/api/'+path,{method,cache:'no-store',headers:{'X-Preview':token}});
+async function api(path, method='GET', signal) {
+  const r=await fetch('/api/'+path,{method,signal,cache:'no-store',redirect:'error',headers:{'X-Preview':token}});
   if (!r.ok) throw Error('无法核验该任务。请检查授权、文件和最新尝试号。');
   return r;
 }
 let active=null;
+$('stop').onclick=()=>active?.stop('已停止等待。');
 async function load(mode) {
   if (active!==null) return;
+  const chosen=attempt.value;
   const selected=mode==='compare'?peer.value:'';
   const expected=$('version').textContent;
   const against=peer.selectedOptions[0]?.dataset.version;
   clear();
+  attempt.replaceChildren();
   const epoch=menuEpoch;
-  active=epoch;
+  const limits=windowLimit();
+  const controller=new AbortController();
   const actions=[slot,attempt,$('refresh'),retry,peer];
+  const limit=30000, start=Date.now(), tick=performance.now();
+  const uncertain='重试可能已提交，请先刷新核对最新尝试号。不会自动重试。';
+  let pendingWatch=null;
+  function finish() {
+    if(active?.epoch!==epoch) return;
+    active=null;
+    pendingWatch?.();
+    clearTimeout(deadline);
+    $('stop').hidden=true;
+    actions.forEach(a=>a.disabled=false);
+  }
+  function stop(reason) {
+    if(active?.epoch!==epoch) return;
+    controller.abort();
+    clear();
+    attempt.replaceChildren();
+    finish();
+    status.textContent=reason+(mode==='retry'?uncertain:'请刷新后重新读取。');
+    $('refresh').focus({preventScroll:true});
+  }
+  function expireRead() {
+    stop('预览授权已到期。');
+  }
+  function obsolete() {
+    if(epoch!==menuEpoch) return true;
+    if(limits.left()<=0) {
+      expireRead();
+      return true;
+    }
+    if(Date.now()-start<limit && performance.now()-tick<limit) return false;
+    stop('等待超时。');
+    return true;
+  }
+  function request(path,method) {
+    if(obsolete()) throw Error('stopped');
+    return api(path,method,controller.signal);
+  }
+  async function state(path) {
+    const sent=performance.now();
+    const reply=await request(path);
+    if(obsolete()) throw Error('stopped');
+    // 收到状态头就限制后续等待，正文、解码与末次复核共用最早期限。
+    limits.include(reply,sent);
+    pendingWatch?.();
+    pendingWatch=watch(limits,expireRead);
+    if(obsolete()) throw Error('stopped');
+    const result=await reply.json();
+    if(obsolete()) throw Error('stopped');
+    return result;
+  }
+  const deadline=setTimeout(()=>stop('等待超时。'),limit);
+  active={epoch,stop};
   actions.forEach(a=>a.disabled=true);
-  status.textContent=mode==='retry'?'已请求新尝试…':'正在核验文件…';
+  $('stop').hidden=false;
+  status.textContent=mode==='retry'?'已请求新尝试，停止等待不会撤销已提交的重试。':'正在核验文件…';
   try {
     if (!slot.options.length) {
-      const n=await (await api('count')).json();
-      if(epoch!==menuEpoch) return;
+      const n=await (await request('count')).json();
+      if(obsolete()) return;
       const initial=new URLSearchParams(location.search).get('slot');
       if(initial!==null && (!/^(0|[1-9]\d*)$/.test(initial) || Number(initial)>=n))
         throw Error('slot');
@@ -207,39 +418,61 @@ async function load(mode) {
       if(initial!==null) slot.value=initial;
     }
     const id=slot.value;
-    const r=mode==='retry' ? await api(id+'/'+attempt.value+'/retry','POST')
-      : await api(id+(mode==='select'?'?number='+attempt.value:''));
-    const data=await r.json();
-    if(epoch!==menuEpoch) return;
-    attempt.replaceChildren(...data.attempts.map(a=>
-      new Option('#'+a.number+' · '+labels[a.status],a.number,false,a.number===data.selected)));
+    const statePath=id+(mode==='select'?'?number='+chosen:'');
+    const data=mode==='retry' ? await (await request(id+'/'+chosen+'/retry','POST')).json()
+      : await state(statePath);
+    if(obsolete()) return;
+    checkView(data,mode==='select'?Number(chosen):null);
+    if(mode==='retry' && data.selected!==Number(chosen)+1) throw Error('attempt');
     const row=data.attempts[data.selected-1];
     const blobs=await Promise.all(figures.map(async f=>data[f.id]?
-      (await api(id+'/'+row.number+'/'+f.id)).blob():null));
+      (await request(id+'/'+row.number+'/'+f.id)).blob():null));
+    // Verify the exact responses for this attempt before publishing either image.
+    if(!blobs[1] && data.output_sha256!==null) throw Error('digest');
+    await Promise.all([verifyImage(blobs[0],data.original_sha256),
+      blobs[1] && verifyImage(blobs[1],data.output_sha256)]);
+    if(obsolete()) return;
     let other=null, comparison=null;
     if(selected) {
-      other=await (await api(selected)).json();
+      other=await state(selected);
+      checkView(other);
       if(!comparable(data) || data.version!==expected || !comparable(other) ||
          other.version!==against || data.version===other.version || !sameView(data,other))
         throw Error('version');
       const path=selected+'/'+other.selected+'/';
-      const input=await (await api(path+'original')).blob();
+      const input=await (await request(path+'original')).blob();
       if(!await sameBytes(blobs[0],input)) throw Error('different input');
-      blobs[0]=await (await api(path+'output')).blob();
-      const report=await (await api('compare/'+selected+'/'+id+'/summary')).json();
+      if(other.original_sha256!==data.original_sha256) throw Error('digest');
+      blobs[0]=await (await request(path+'output')).blob();
+      await verifyImage(blobs[0],other.output_sha256);
+      if(obsolete()) return;
+      const report=await (await request('compare/'+selected+'/'+id+'/summary')).json();
       comparison=describeInputs(report,against,expected);
-      // 第二版读取时第一版可能已被撤权。成对显示前重新核验两个已选任务。
-      const latest=await Promise.all([id,selected].map(async key=>await (await api(key)).json()));
-      if(!latest.every((item,i)=>comparable(item) && item.version===[expected,against][i] &&
-          item.selected===[data,other][i].selected && item.archived===[data,other][i].archived &&
-          item.stale===[data,other][i].stale)) throw Error('changed');
     }
-    if(epoch!==menuEpoch) return;
+    // 解码可能跨过授权有效期。两图均保持隐藏，解码结束后再核对当前记录。
+    if(obsolete()) return;
+    await Promise.all(figures.map((f,i)=>blobs[i] && f.prepare(blobs[i])));
+    if(obsolete()) return;
+    if(selected) {
+      // 第二版读取时第一版可能已被撤权。成对显示前重新核验两个已选任务。
+      const latest=await Promise.all([id,selected].map(state));
+      if(!sameRecord(latest,[data,other])) throw Error('changed');
+    } else {
+      // 读图期间父版可能撤权，旧尝试也可能收到迟到回执。显示前只读复查，不重复重试。
+      const latest=await state(statePath);
+      if(!sameRecord(latest,data)) throw Error('changed');
+    }
+    if(obsolete()) return;
+    pendingWatch?.();
+    pendingWatch=null;
+    visible=watch(limits,()=>expireDisplay(epoch));
+    if(obsolete()) return;
+    attempt.replaceChildren(...data.attempts.map(a=>
+      new Option('#'+a.number+' · '+labels[a.status],a.number,false,a.number===data.selected)));
     for(let i=0;i<figures.length;i++) {
       const f=figures[i];
       f.caption(!!other);
-      if(blobs[i]) await f.show(blobs[i],i===0 && other?other.output:data[f.id],epoch);
-      if(epoch!==menuEpoch) return;
+      if(blobs[i]) f.reveal(i===0 && other?other.output:data[f.id]);
     }
     if(other) {
       const label='任务 '+(Number(selected)+1)+' · '+other.version.slice(0,8);
@@ -251,7 +484,7 @@ async function load(mode) {
       describe($('currentNote'),data);
       $('differences').replaceChildren(...comparison);
       $('differences').hidden=false;
-      $('hint').textContent='点击版本号查看详情。仅核对已存记录，两侧同为空值也算一致。未验证实际机位或生成质量。';
+      $('hint').textContent='点击版本号查看详情。仅核对已存记录，两侧同为空值也算一致。原图字节相同也可能引用不同登记或父版。未验证实际机位或生成质量。';
     }
     $('output').querySelector('span').hidden=!!data.output;
     $('detail').textContent=[data.host==='rhino'?'Rhino':'SketchUp',
@@ -272,19 +505,21 @@ async function load(mode) {
     explainFailure(data,row);
     retry.hidden=!data.retryable;
   } catch (error) {
-    if(epoch!==menuEpoch) return;
+    if(obsolete()) return;
     clear();
     attempt.replaceChildren();
+    if (error?.message==='digest') {
+      status.textContent='图片摘要与所选记录不符，已清空预览。'+
+        (mode==='retry'?uncertain:'请刷新后核对。');
+      return;
+    }
     if (error?.message==='different input') {
       status.textContent='两版原图字节不同，不能并排对照。请刷新回到当前任务。';
       return;
     }
-    status.textContent='未能验证授权、文件或尝试状态。请刷新后核对，系统不会自动重试。';
+    status.textContent=mode==='retry'?uncertain:'未能验证授权、文件或尝试状态。请刷新后核对，系统不会自动重试。';
   } finally {
-    if (active===epoch) {
-      actions.forEach(a=>a.disabled=false);
-      active=null;
-    }
+    finish();
   }
 }
 peer.onchange=()=>load('compare');
@@ -293,7 +528,7 @@ attempt.onchange=()=>load('select');
 $('refresh').onclick=()=>load('latest');
 retry.onclick=()=>load('retry');
 window.addEventListener('pagehide',()=>{
-  active=null;
+  active?.stop('');
   clear();
   attempt.replaceChildren();
   status.textContent='';

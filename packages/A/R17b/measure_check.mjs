@@ -18,7 +18,9 @@ try {
       errors.push('external or write');
       return r.abort();
     });
+    const info=page.waitForResponse(origin+'/api/points/info');
     await page.goto(origin+'/measure#'+process.env.PREVIEW_TOKEN);
+    const original=await (await info).json();
     await page.waitForSelector('fieldset:enabled');
     assert.equal(page.url(),origin+'/measure');
     assert.equal(await page.textContent('#host'),host);
@@ -62,11 +64,65 @@ try {
       assert.ok(view.points.slice(0,3).every(p=>Array.isArray(p)));
     }
     console.log(text);
-    await page.route('**/api/points/info',r=>r.fulfill({status:409}));
+    await page.route('**/api/points/info',r=>r.fulfill({status:409}),{times:1});
     await page.check('#confirm');
     await page.click('#save');
     await page.waitForFunction(()=>document.querySelector('#image').width===1);
     assert.ok(await page.isDisabled('#save'));
+    // 复用本次合成登记，每次只改一个条件。异常登记应在读取原图之前停止。
+    let imageReads=0;
+    page.on('request',req=>{if(/\/api\/points\/[01]$/.test(req.url())) imageReads++});
+    for(const change of [
+      row=>{delete row.expires}, row=>{row.expires='bad'}, row=>{row.expires=1},
+      row=>{row.format='unknown'}, row=>{row.views[0].host='unknown'},
+      row=>{row.views[1].host=host==='Rhino'?'sketchup':'rhino'},
+      row=>{row.views[1].projection='perspective'}, row=>{row.views.push(row.views[1])},
+      row=>{row.views[1].labels.pop()}, row=>{row.views[0].labels[1]=row.views[0].labels[0]},
+      row=>{row.views[0].width=0}, row=>{row.views[1].binding=row.views[0].binding}
+    ]) {
+      const json=structuredClone(original);
+      change(json);
+      await page.route(origin+'/api/points/info',r=>r.fulfill({json}),{times:1});
+      // 页面会移除片段，直接再开同一网址可能只发生页内跳转。
+      await page.goto('about:blank');
+      const changed=page.waitForResponse(origin+'/api/points/info');
+      await page.goto(origin+'/measure#'+process.env.PREVIEW_TOKEN);
+      assert.deepEqual(await (await changed).json(),json);
+      await page.locator('#status').filter({hasText:'核验失败'}).waitFor();
+      assert.ok(await page.isDisabled('#save'));
+      assert.ok(await page.locator('fieldset').evaluate(el=>el.disabled));
+      assert.equal(await page.textContent('#host'),'');
+      assert.equal(imageReads,0);
+    }
+    // 只改变新建测试页的时钟。先核对有效画面，再模拟回拨、切回和离开。
+    assert.ok(Number.isFinite(original.expires));
+    await page.addInitScript(epoch=>{
+      const base=epoch*1000-60000;
+      const now={wall:base,tick:0};
+      Date.now=()=>now.wall;
+      Object.defineProperty(performance,'now',{value:()=>now.tick});
+      window.advance=(wall,tick)=>{now.wall+=wall;now.tick+=tick};
+    },original.expires);
+    for(const event of ['fit','visibilitychange','pageshow','pagehide']) {
+      await page.goto('about:blank');
+      await page.goto(origin+'/measure#'+process.env.PREVIEW_TOKEN);
+      await page.waitForSelector('fieldset:enabled');
+      await page.click('#unknown');
+      const state=await page.evaluate(event=>{
+        const $=id=>document.getElementById(id);
+        window.advance(59000,59000);
+        $('fit').click();
+        const ready=$('image').width>1 && $('progress').textContent.includes('1/4');
+        if(event==='visibilitychange') window.advance(1000,0);
+        else if(event!=='pagehide') window.advance(-30000,1000);
+        if(event==='fit') $('fit').click();
+        else (event==='visibilitychange'?document:window).dispatchEvent(new Event(event));
+        return [ready,$('image').width,document.querySelector('fieldset').disabled,
+                $('save').disabled,$('point').options.length,$('progress').textContent,
+                $('host').textContent,$('xy').textContent,$('confirm').checked];
+      },event);
+      assert.deepEqual(state,[true,1,true,true,0,'','','',false],event);
+    }
     assert.deepEqual(errors,[]);
     await page.close();
   }

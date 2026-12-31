@@ -37,12 +37,14 @@ def check_pair(root):
 
     history, pid, parent, child = prepared(root)
     try:
-        serve([Version(history.flow, pid, v) for v in (parent, child)], "check_pair.mjs")
+        panels = [Version(history.flow, pid, v) for v in (parent, child)]
+        for width in (1280, 390):
+            serve(panels, "check_pair.mjs", width=width)
     finally:
         history.ws.store.engine.dispose()
 
 
-def serve(panels, script, *, factory=None):
+def serve(panels, script, *, factory=None, width=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -58,7 +60,10 @@ def serve(panels, script, *, factory=None):
                 time.sleep(.1)
             if not server.started:
                 raise RuntimeError("本地服务启动失败")
-            subprocess.run(["node", str(Path(__file__).with_name(script)), str(port)],
+            args = ["node", str(Path(__file__).with_name(script)), str(port)]
+            if width is not None:
+                args.append(str(width))
+            subprocess.run(args,
                            env=dict(os.environ, PREVIEW_TOKEN=token), check=True, timeout=90)
         finally:
             server.should_exit = True

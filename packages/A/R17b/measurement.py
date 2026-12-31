@@ -5,6 +5,8 @@ from hashlib import sha256
 import json
 from pathlib import Path
 from secrets import token_urlsafe
+from threading import Lock
+from time import monotonic, time
 
 from fastapi import Response
 from fastapi.responses import FileResponse
@@ -104,6 +106,22 @@ def measure(flow, pid, keys, port, token):
     require(token and flow.archive.ws.store.read_only)
     app = application((), port, token)
 
+    # 同一次复测只允许缩短期限。把已见的最晚系统时间沿单调时钟向前推。
+    lock = Lock()
+    offset = time() - monotonic()
+
+    def deadline(expiry):
+        nonlocal offset
+        with lock:
+            tick, wall = monotonic(), time()
+            offset = max(offset, wall - tick)
+            if expiry is None:
+                return None
+            remaining = expiry - (tick + offset)
+            require(remaining > 0 and expiry > wall)
+            # 新开的页面也只能取得剩余额度，不能因系统时间回拨而延长。
+            return int(remaining * 1000)
+
     @app.get("/measure")
     def page():
         return FileResponse(Path(__file__).with_name("measure.html"), media_type="text/html")
@@ -117,12 +135,15 @@ def measure(flow, pid, keys, port, token):
         return FileResponse(Path(__file__).with_name("measure.css"), media_type="text/css")
 
     @app.get("/api/points/{slot}")
-    def read(slot: str):
+    def read(slot: str, response: Response):
         if slot not in ("info", "0", "1"):
             return Response(status_code=404)
         try:
+            deadline(None)
             items, expiry = load_pair(flow, pid, keys)
+            budget = deadline(expiry)
             if slot == "info":
+                response.headers["X-Preview-Remaining-Ms"] = str(budget) if budget is not None else "none"
                 return dict(format=FORMAT, expires=expiry, views=[i[0] for i in items])
             info, raw, _ = items[int(slot)]
             return Response(raw, media_type="image/png", headers={"X-Source": info["binding"]})

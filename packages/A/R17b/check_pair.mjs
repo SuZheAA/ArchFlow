@@ -6,7 +6,9 @@ const {chromium}=createRequire(resolve(process.env.ARCHFLOW_CI || 'engineering/c
 const browser=await chromium.launch({channel:process.env.ARCHFLOW_BROWSER || 'msedge',args:['--disable-gpu']});
 const origin='http://127.0.0.1:'+process.argv[2];
 try {
-  for(const width of [1280,390]) {
+  const widths=process.argv[3] ? [Number(process.argv[3])] : [1280,390];
+  for(const width of widths) {
+    assert([1280,390].includes(width));
     const page=await browser.newPage({viewport:{width,height:860}});
     const errors=[];
     page.setDefaultTimeout(12000);
@@ -32,6 +34,31 @@ try {
     const fits=()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth);
     await $('#peer').waitFor();
     const first=await $('#version').textContent();
+    // 已拿到两张图后，最后一次核对拒绝或版本详情改变，均不得沿用旧图。
+    for(const failure of ['denied','decision']) {
+      const path=origin+'/api/0';
+      let reads=0;
+      const interrupt=async route=>{
+        if(++reads===1) return route.continue();
+        if(failure==='denied') return route.fulfill({status:409});
+        const res=await route.fetch();
+        const row=await res.json();
+        row.decision=row.decision==='revise'?'reject':'revise';
+        return route.fulfill({response:res,json:row});
+      };
+      await page.route(path,interrupt);
+      await $('#refresh').click();
+      await page.waitForFunction(()=>document.querySelector('#stop').hidden);
+      assert.equal(reads,2);
+      assert.equal(await $('img[src],#attempt option').count(),0);
+      assert.equal(await $('#version').textContent(),'');
+      assert.match(await $('#status').textContent(),/未能验证/);
+      await page.unroute(path,interrupt);
+      await $('#refresh').click();
+      await $('#peer').waitFor();
+      assert.equal(await $('#version').textContent(),first);
+    }
+    console.log('PASS',width,'single denial and changed decision before display');
     const firstImage=await digest('output');
     const original=await digest('original');
     await $('#slot').selectOption('1');
@@ -73,6 +100,25 @@ try {
     assert(await fits());
 
     // Replace only one response at a time after a real pair has been displayed.
+    // Valid PNG from a different version, with the same dimensions.
+    for(const [target,source,paired] of [[1,0,false],[0,1,true],[1,0,true]]) {
+      await page.route(origin+'/api/'+target+'/1/output',async route=>{
+        const response=await route.fetch({url:origin+'/api/'+source+'/1/output'});
+        assert(response.ok());
+        await route.fulfill({response});
+      },{times:1});
+      if(paired) await $('#peer').selectOption('0');
+      else await $('#refresh').click();
+      await page.waitForFunction(()=>document.querySelector('#stop').hidden);
+      assert.equal(await $('img[src]').count(),0,'wrong version displayed');
+      assert.match(await $('#status').textContent(),/图片摘要/);
+      assert.equal(await $('#version').textContent(),'');
+      assert.equal(await $('#differences').textContent(),'');
+      await $('#refresh').click();
+      await $('#peer').waitFor();
+      assert.deepEqual(await digest('output'),currentImage);
+    }
+    console.log('PASS',width,'three swapped results blocked, refresh restored current version');
     const input=origin+'/api/0/1/original';
     await page.route(input,async route=>{
       const response=await route.fetch();
