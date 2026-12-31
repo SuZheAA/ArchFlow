@@ -145,3 +145,190 @@ def test_empty_color_chunk(case, monkeypatch):
     with pytest.raises(InvalidBrief) as err:
         check.inspect_inputs(**case)
     assert set(err.value.problems) == {"/inputs"}
+
+
+@pytest.mark.parametrize("code", [3221225477, -1073741819])
+def test_worker_stop_on_access_violation(case, monkeypatch, code):
+    from packages.A.R16f import control_inputs as ci
+    from packages.A.R16f.test_control_inputs import image as control_image
+    from packages.A.R16f import worker_guard
+
+    monkeypatch.setattr(worker_guard, "_stopped", False)
+
+    calls = []
+
+    def crash(*args, **kwargs):
+        calls.append(True)
+        raise subprocess.CalledProcessError(code, ["private"], output=b"private", stderr=b"private")
+
+    monkeypatch.setattr(subprocess, "run", crash)
+    monkeypatch.setattr(ci, "_config", lambda *_: ({}, {}))
+    with pytest.raises(InvalidBrief) as err:
+        check.inspect_inputs(**case)
+    assert set(err.value.problems) == {"/worker"} and "private" not in str(err.value)
+    for kind in ("depth", "canny"):
+        with pytest.raises(InvalidBrief) as err:
+            ci.inspect_control(pe_python=sys.executable, model_dir=case["model_dir"], kind=kind,
+                               classifier_free_guidance=True, **control_image())
+        assert set(err.value.problems) == {"/worker"}
+    assert calls == [True]
+    assert err.value.__context__ is None
+
+
+def test_worker_stop_serializes_competing_checks(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from packages.A.R16f import worker_guard as guard
+
+    monkeypatch.setattr(guard, "_stopped", False)
+    started, competing, finish = Event(), Event(), Event()
+    calls = []
+
+    def crash(*args):
+        calls.append(True)
+        started.set()
+        assert finish.wait(5)
+        raise subprocess.CalledProcessError(0xC0000005, ["private"])
+
+    def second():
+        competing.set()
+        return guard.invoke(crash, None, None)
+
+    with ThreadPoolExecutor(2) as pool:
+        one = pool.submit(guard.invoke, crash, None, None)
+        assert started.wait(5)
+        two = pool.submit(second)
+        assert competing.wait(5)
+        finish.set()
+        for future in (one, two):
+            with pytest.raises(guard.WorkerStopped) as err:
+                future.result(timeout=5)
+            assert err.value.__context__ is None
+    assert calls == [True]
+
+
+@pytest.mark.parametrize("error", [subprocess.CalledProcessError(1, ["private"]),
+                                   subprocess.TimeoutExpired("private", 90)])
+def test_worker_stop_only_for_access_violation(monkeypatch, error):
+    from packages.A.R16f import worker_guard as guard
+
+    monkeypatch.setattr(guard, "_stopped", False)
+
+    def other(*args):
+        raise error
+
+    with pytest.raises(type(error)):
+        guard.invoke(other, None, None)
+    assert guard.invoke(lambda *_: 1, None, None) == 1
+
+
+def test_worker_check_is_local_to_each_caller():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from packages.A.R16f import worker_guard as guard
+
+    ready = Barrier(2, timeout=5)
+    finished = Barrier(2, timeout=5)
+
+    def request(allowed):
+        events = []
+
+        def verify():
+            events.append("verify")
+            if not allowed:
+                raise ValueError("expired")
+
+        def run():
+            guard.invoke(lambda *_: events.append("run"), None, None)
+
+        with guard.recheck_before_start(verify):
+            ready.wait()
+            if allowed:
+                run()
+            else:
+                with pytest.raises(ValueError, match="expired"):
+                    run()
+            finished.wait()
+        run()
+        return events
+
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(request, [True, False])) == [["verify", "run", "run"], ["verify", "run"]]
+
+
+def test_queue_wait_limit_and_reuse(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from packages.A.R16f import worker_guard as guard
+    from packages.A.R02b.compiler import InvalidBrief
+
+    calls = []
+    waiting = Event()
+    monkeypatch.setattr(guard, "_WAIT_SECONDS", .05, raising=False)
+
+    def second():
+        waiting.set()
+        return guard.invoke(lambda *_: calls.append("second"), None, None)
+
+    with ThreadPoolExecutor(1) as pool:
+        with guard._lock:
+            future = pool.submit(second)
+            assert waiting.wait(2)
+            with pytest.raises(InvalidBrief) as err:
+                future.result(timeout=2)
+            assert set(err.value.problems) == {"/queue"}
+    assert not calls
+    assert guard.invoke(lambda *_: "fresh", None, None) == "fresh"
+
+
+def test_independent_waiters():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+    from packages.A.R16f import worker_guard as guard
+    from packages.A.R02b.compiler import InvalidBrief
+
+    ready = Barrier(3)
+    revoked = Event()
+    started = []
+
+    def task(pid):
+        def recheck():
+            if pid == "A" and revoked.is_set():
+                raise InvalidBrief({"/test": "revoked"})
+        with guard.recheck_before_start(recheck):
+            ready.wait(timeout=3)
+            guard.invoke(lambda *_: started.append(pid), None, None)
+
+    with ThreadPoolExecutor(2) as pool:
+        with guard._lock:
+            a, b = [pool.submit(task, pid) for pid in ("A", "B")]
+            ready.wait(timeout=3)
+            revoked.set()
+        with pytest.raises(InvalidBrief, match="revoked"):
+            a.result(timeout=2)
+        b.result(timeout=2)
+    assert started == ["B"]
+
+
+def test_disconnect_during_contended_lock():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from packages.A.R16f import worker_guard as guard
+
+    cancel, entered = Event(), Event()
+    calls = []
+
+    def pending():
+        with guard.cancel_on(cancel):
+            entered.set()
+            guard.invoke(lambda *_: calls.append("late"), None, None)
+
+    with ThreadPoolExecutor(1) as pool:
+        with guard._lock:
+            pending_work = pool.submit(pending)
+            assert entered.wait(2)
+            cancel.set()
+            with pytest.raises(guard.WorkerBusy):
+                pending_work.result(timeout=2)
+        assert pool.submit(guard.invoke, lambda *_: 1, None, None).result(timeout=2) == 1
+    assert not calls

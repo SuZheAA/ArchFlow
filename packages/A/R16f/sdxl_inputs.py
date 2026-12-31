@@ -156,6 +156,7 @@ def inspect_inputs(*, pe_python, model_dir, png, normalized_sha256, positive, se
     """仅由受信后端在核准本机用途后调用。上层仍须核准来源、词表、提示与使用期限。"""
     import numpy as np
     from packages.A.R02b.compiler import InvalidBrief
+    from . import worker_guard
 
     try:
         params = _params(settings)
@@ -169,7 +170,7 @@ def inspect_inputs(*, pe_python, model_dir, png, normalized_sha256, positive, se
         configs = _configs(Path(model_dir))
         packet = json.dumps(dict(png=b64encode(png).decode("ascii"), positive=positive,
                                  params=params, configs=configs), sort_keys=True).encode("ascii")
-        received = _invoke(Path(pe_python), packet)
+        received = worker_guard.invoke(_invoke, Path(pe_python), packet)
         steps = params["steps"]
         effective = int(steps * params["strength"])
         # 固定 Euler leading、训练步 1000、偏移 1。只适用该固定调度配置。
@@ -184,9 +185,12 @@ def inspect_inputs(*, pe_python, model_dir, png, normalized_sha256, positive, se
                     effective_steps=effective, timesteps=times, seed=params["seed"],
                     classifier_free_guidance=params["guidance_scale"] > 1,
                     tensor_sha256=tensor, normalized_sha256=normalized_sha256)
+    except (worker_guard.WorkerStopped, worker_guard.WorkerBusy):
+        raise
     except (ValueError, OSError, RuntimeError, TypeError, OverflowError,
             Image.DecompressionBombError, subprocess.SubprocessError):
-        raise InvalidBrief({"/inputs": "本机 SDXL 输入、配置、环境或预处理回执不一致"}) from None
+        pass
+    raise InvalidBrief({"/inputs": "本机 SDXL 输入、配置、环境或预处理回执不一致"})
 
 
 if __name__ == "__main__":

@@ -109,10 +109,7 @@ def test_no_false_success(monkeypatch, args, fault):
     assert "private" not in str(exc.value) and set(exc.value.problems) == {"/control"}
 
 
-@pytest.mark.parametrize("kind", ["canny", "depth"])
-@pytest.mark.parametrize("bits", [1, 2, 4, 16])
-def test_storage_depth(monkeypatch, args, kind, bits):
-    # Pillow 会把 2 位及 4 位灰度解码成 L。按 PNG 本身判断，不能靠解码模式。
+def opaque_gray(bits):
     from struct import pack
     from zlib import compress, crc32
 
@@ -126,7 +123,90 @@ def test_storage_depth(monkeypatch, args, kind, bits):
     with Image.open(BytesIO(raw)) as im:
         im.load()
         assert im.size == (1024, 1024)
+    return raw
+
+
+@pytest.mark.parametrize("kind", ["canny", "depth"])
+@pytest.mark.parametrize("bits", [1, 2, 4, 16])
+def test_storage_depth(monkeypatch, args, kind, bits):
+    # Pillow 会把 2 位及 4 位灰度解码成 L。按 PNG 本身判断，不能靠解码模式。
+    raw = opaque_gray(bits)
     args.update(kind=kind, png=raw, control_sha256=sha256(raw).hexdigest())
     monkeypatch.setattr(ci.base, "_invoke", lambda *_: pytest.fail("unexpected PE"))
     with pytest.raises(InvalidBrief):
         ci.inspect_control(**args)
+
+
+def depth_pair(points=((9, 17, 255), (10, 17, 255))):
+    mask = Image.new("L", (1024, 1024))
+    for x, y, value in points:
+        mask.putpixel((x, y), value)
+    out = BytesIO()
+    mask.save(out, "PNG")
+    return dict(mask_png=out.getvalue(), mask_pixels_sha256=sha256(mask.tobytes()).hexdigest(),
+                content_box=(9, 17, 11, 18), **image(value=64))
+
+
+@pytest.mark.parametrize("cfg", [True, False])
+def test_depth_mask_preserves_valid_black(monkeypatch, args, cfg):
+    seen = []
+
+    def invoke(py, packet):
+        seen.append(packet)
+        return reply(py, packet)
+
+    monkeypatch.setattr(ci.base, "_invoke", invoke)
+    args.pop("kind")
+    args.update(depth_pair(), classifier_free_guidance=cfg)
+    out = ci.inspect_masked_depth(**args)
+    assert out["valid_pixels"] == 2 and out["valid_black_pixels"] == 1
+    assert out["mask_pixels_sha256"] == args["mask_pixels_sha256"]
+    assert out["content_box"] == [9, 17, 11, 18]
+    assert not out["inference"] and not out["executable"]
+    # 张量相同的两组输入，仍要能区分掩膜。掩膜不添加为第四通道。
+    args.update(depth_pair(((9, 17, 255),)))
+    other = ci.inspect_masked_depth(**args)
+    assert other["valid_pixels"] == 1 and other["valid_black_pixels"] == 0
+    assert other["mask_pixels_sha256"] != out["mask_pixels_sha256"]
+    assert len(seen) == 2 and seen[0] == seen[1]
+    assert other["tensor_sha256"] == out["tensor_sha256"]
+    assert out["shape"] == [1 + cfg, 3, 1024, 1024]
+
+
+def test_depth_mask_before_pe(monkeypatch, args):
+    monkeypatch.setattr(ci.base, "_invoke", lambda *_: pytest.fail("unexpected PE"))
+    args.pop("kind")
+    args.update(depth_pair())
+    cases = [
+        dict(mask_pixels_sha256="a"*64), dict(mask_png=encode()), dict(mask_png=b"private"),
+        *(dict(mask_png=opaque_gray(bits), mask_pixels_sha256=sha256(b"\xff"*1024**2).hexdigest(),
+               content_box=(0, 0, 1024, 1024)) for bits in (1, 2, 4, 16)),
+        dict(mask_png=encode(mode="RGB")), dict(mask_png=encode(transparency=0)),
+        dict(mask_png=encode(side=512)), depth_pair(()), depth_pair(((9, 17, 1),)),
+        depth_pair(((10, 17, 255),)), depth_pair(((9, 17, 255), (11, 17, 255))),
+        dict(control_sha256="b"*64), image(mode="1"), image(mode="RGB"), image(value=0),
+        *(dict(content_box=box) for box in (None, (9,), (9, 17, 10, 18), (-1, 0, 12, 20),
+                                          (False, 0, 12, 20), (9, 17, 11, 1025), (9, 17, 11, 17))),
+    ]
+    for wrong in cases:
+        with pytest.raises(InvalidBrief) as err:
+            ci.inspect_masked_depth(**(args | wrong))
+        assert "private" not in str(err.value)
+
+
+def test_worker_stop_control_first(args, monkeypatch):
+    from packages.A.R16f import worker_guard as guard
+
+    monkeypatch.setattr(guard, "_stopped", False)
+    calls = []
+
+    def broken(*a):
+        calls.append(True)
+        raise subprocess.CalledProcessError(0xC0000005, ["private"])
+
+    monkeypatch.setattr(ci.base, "_invoke", broken)
+    with pytest.raises(guard.WorkerStopped):
+        ci.inspect_control(**args)
+    with pytest.raises(guard.WorkerStopped):
+        guard.invoke(broken, None, None)
+    assert calls == [True]
