@@ -14,7 +14,6 @@ import json
 import os
 import re
 import shutil
-import stat
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,22 +34,6 @@ NAMED = {"length": "大小不同", "digest": "摘要不同", "missing": "缺件"
 
 
 # ---------- 采集 ----------
-
-def is_redirect(path: Path) -> bool:
-    """路径本身是链接、目录联接或其他重解析点。3.11 没有 is_junction，is_symlink 也不认目录联接，因此直接看文件属性。"""
-    info = os.lstat(path)
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-
-
-def require_real_folder(folder: Path) -> None:
-    """权重目录和全部上级都须是真实目录。inspect 只比较根目录以下的路径，根目录被替换时看不出来。"""
-    path = folder.absolute()  # 不用 resolve 或 abspath，两者都会先消去要找的链接
-    for place in (*reversed(path.parents), path):  # 从最外层查起，先遇到链接再谈目录是否存在
-        if is_redirect(place):
-            raise ValueError(f"权重目录{'' if place == path else '的上级'}是链接、目录联接或其他重解析点")
-    if not path.is_dir():
-        raise ValueError("权重目录须为真实目录")
-
 
 def measure(path: Path, with_blob: bool) -> dict:
     """一次读完，同时算出判定所需的摘要。20 个小文件在清单里只有 Git 对象号，权重只有 SHA-256。"""
@@ -123,7 +106,6 @@ def source_digests() -> dict[str, str]:
 
 
 def build_receipt(folder: Path, env_ref: str, tell=lambda text: None) -> dict:
-    require_real_folder(folder)
     rows, seen = weights.files(), []
     for number, row in enumerate(rows, 1):
         fact = inspect(folder, row)
@@ -261,7 +243,8 @@ def main(argv=None) -> int:
             print("；".join(problems) or f"复算一致，结论 {receipt['conclusion']}")
             return int(bool(problems) or receipt["conclusion"] != "pass")
         folder, out = args.folder, args.out.resolve()
-        require_real_folder(folder)
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError("权重目录须为真实目录")
         # 先查完输出位置，免得读完 12 GB 才发现写不了
         if out.exists() or out.is_relative_to(folder.resolve()) or any((p / ".git").exists() for p in out.parents):
             raise ValueError("回执须是新文件，并放在仓库和权重目录之外")

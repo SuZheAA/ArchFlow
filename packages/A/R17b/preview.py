@@ -8,9 +8,7 @@ from threading import Lock
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse
 
-from packages.A.R02b.compiler import InvalidBrief, digest
-from packages.A.R04c import workflow
-from packages.A.R17a.configuration import inspect_source
+from packages.A.R04c.workflow import Workflow
 from packages.A.R16b.projects import ProjectError, Projects
 from packages.A.R16e.jobs import Jobs
 
@@ -20,18 +18,10 @@ class Preview:
         self.flow, self.pid, self.key, self.rid = flow, pid, key, rid
 
     def read(self, number=None, image=None):
-        try:
-            return self._read(number, image)
-        except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
-            raise ProjectError("STATE_INCONSISTENT") from exc
-
-    def _read(self, number, image):
         flow, pid = self.flow, self.pid
         archived = flow.archive.ws.open(pid)["status"] == "archived"
-        config = flow.configs._stored(pid, self.key)
-        req = config["request"]
-        stale = not archived and req["capability_id"] != workflow.CID
-        if not archived and not stale:
+        stale = False
+        if not archived:
             try:
                 item = flow._bound(pid, self.key).read(pid, self.rid)
             except ProjectError as exc:
@@ -40,16 +30,9 @@ class Preview:
                 stale = True
         if archived or stale:
             # 原配置仍须与任务、视图和现有授权一致，不重建旧执行环境。
+            config = flow.configs._stored(pid, self.key)
             item = Jobs(flow.archive.ws).read(pid, self.rid)
-            brief = req["brief"]
-            snap = flow.templates.load(pid, brief["design_brief_id"], brief["version"],
-                                       req["capability_id"])
-            if (req != item["run"]["request"] or config["mode"] != "simulated"
-                    or config["schema_version"] != 1 or req["task"] != "image_to_image"
-                    or req["controls"] or req["parent_result_id"] is not None
-                    or snap["snapshot_sha256"] != config["template_sha256"]
-                    or snap["prompt"] != req["prompt"]
-                    or snap["versions"]["capability"] != [req["capability_id"], digest(config["capability"])]):
+            if config["request"] != item["run"]["request"]:
                 raise ProjectError("SOURCE_MISMATCH")
         run = item["run"]
         if (run["project_id"] != pid or run["run_id"] != self.rid
@@ -57,9 +40,12 @@ class Preview:
             raise ProjectError("SOURCE_MISMATCH")
         view = flow.archive.view(pid, run["request"]["source_view_id"])
         if archived or stale:
+            normalized, _ = flow.archive.read(pid, run["request"]["input_asset_id"])
             ref = config["reference"]
-            if (req["input_asset_id"] != view["normalization"]["asset_id"]
-                    or ref != inspect_source(flow.archive, pid, view, snap["brief"])):
+            if (ref["view"] != view or view["normalization"]["asset_id"] != normalized["asset_id"]
+                    or normalized["role"] != "normalized"
+                    or ref["normalized_sha256"] != normalized["sha256"]
+                    or normalized["origin"]["parent_asset_id"] != view["asset_id"]):
                 raise ProjectError("SOURCE_MISMATCH")
         attempts = run["attempts"]
         if number is None:
@@ -105,28 +91,13 @@ class Preview:
                                    error=a["error"]["code"] if a["error"] else None,
                                    late=len(a["late_receipt_ids"])) for a in attempts])
 
-    def execute(self, number):
-        """仅当同次失败已入账且当前授权和来源仍可验证，才返回可见状态。"""
-        try:
-            self.flow.execute(self.pid, self.key, self.rid, number)
-        except ProjectError as exc:
-            if str(exc) not in {"SOURCE_MISMATCH", "REF_MISSING", "VERSION_STALE", "DIGEST_MISMATCH"}:
-                raise
-            state = self.read()
-            last = state["attempts"][-1]
-            if (state["archived"] or state["stale"] or state["retryable"]
-                    or last["number"] != number or last["status"] != "failed"
-                    or last["error"] != str(exc)):
-                raise
-            return state
-        return self.read()
-
     def retry(self, expected):
         state = self.read(expected)
         if not state["retryable"]:
             raise ProjectError("STATE_INCONSISTENT")
         self.flow.retry(self.pid, self.key, self.rid, expected)
-        return self.execute(expected + 1)
+        self.flow.execute(self.pid, self.key, self.rid, expected + 1)
+        return self.read()
 
 
 def application(previews, port, token):
@@ -150,7 +121,6 @@ def application(previews, port, token):
                                  "base-uri 'none'; frame-ancestors 'none'; object-src 'none'"})
         return response
 
-    @app.exception_handler(InvalidBrief)
     @app.exception_handler(ProjectError)
     async def problem(request, exc):
         return Response(status_code=409)
@@ -163,14 +133,6 @@ def application(previews, port, token):
     @app.get("/api/count")
     def count():
         return len(previews)
-
-    @app.get("/api/compare/{left}/{right}/summary")
-    def summary(left: int, right: int):
-        with lock:
-            compare = getattr(pick(left), "compare", None)
-            if compare is None:
-                raise ProjectError("SOURCE_MISMATCH")
-            return compare(pick(right))
 
     @app.get("/api/{slot}")
     def state(slot: int, number: int | None = None):
@@ -213,7 +175,7 @@ def main():
     db = args.root / "isolated"
     if not (db / "archflow.db").is_file() or not 1024 <= args.port <= 65535:
         cli.error("请检查数据库与端口")
-    flow = workflow.Workflow(Projects(db).for_owner("local"))
+    flow = Workflow(Projects(db).for_owner("local"))
     panels = []
     for name in args.records:
         if Path(name).name != name or not name.endswith(".json"):
@@ -223,10 +185,7 @@ def main():
         if panels and panels[0].pid != run["project_id"]:
             cli.error("不能同时打开多个项目")
         panel = Preview(flow, run["project_id"], entry["configuration"], run["run_id"])
-        try:
-            panel.read()
-        except ProjectError:
-            cli.error("无法核验任务，请检查原编译器、模板、文件和当前授权")
+        panel.read()
         panels.append(panel)
     token = token_urlsafe(32)
     print(f"本机预览 http://127.0.0.1:{args.port}/#{token}", flush=True)

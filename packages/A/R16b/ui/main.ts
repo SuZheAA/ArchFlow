@@ -1,4 +1,4 @@
-import {createApp, ref, computed, onMounted, onUnmounted} from "vue";
+import {createApp, ref, computed, onMounted} from "vue";
 import "./style.css";
 import Panel from "./panel";
 
@@ -8,8 +8,6 @@ const api = "/api/projects";
 async function request<T>(method: string, path = "", data?: object): Promise<T> {
   const res = await fetch(api + path, { method, cache: "no-store",
     headers: {"Content-Type":"application/json"}, body: data && JSON.stringify(data) });
-  if (res.status === 503 && (await res.json().catch(() => null))?.detail === "DATABASE_BUSY")
-    throw Error("项目库正被占用。请稍后刷新，先核对操作结果，再决定是否重试。");
   if (res.status === 409) {
     const detail = (await res.json()).detail;
     if (detail === "DATABASE_RECOVERY_REQUIRED" || detail === "INVALID_DATABASE")
@@ -83,55 +81,12 @@ createApp({
         if (archive) message.value = "已移到「已归档」。";
       });
     }
-    const combined = import.meta.env.BASE_URL === "/projects/";
-    const sources = ref(0);
-    let session = "";
-    let generation = 0;
-    async function checkStudio() {
-      const currentCheck = ++generation;
-      sources.value = 0;
-      session = "";
-      const token = location.hash.slice(1);
-      if (!combined || !/^[A-Za-z0-9_-]{43}$/.test(token)) return;
-      try {
-        const response = await fetch("/api/studio/sources", {
-          headers: {"X-Preview": token}, cache: "no-store", redirect: "error", mode: "same-origin"
-        });
-        if (!response.ok) return;
-        const count = await response.json();
-        if (currentCheck === generation && token === location.hash.slice(1)
-            && Number.isSafeInteger(count) && count > 0) {
-          session = token;
-          sources.value = count;
-        }
-      } catch { /* 已清空。迟到的失败不得覆盖新入口。 */ }
-    }
-    function openStudio() {
-      if (sources.value && session === location.hash.slice(1)) window.open("/studio#" + session, "_blank", "noopener,noreferrer");
-    }
-    onMounted(() => {
-      void refresh();
-      if (combined) {
-        window.addEventListener("hashchange", checkStudio);
-        void checkStudio();
-      }
-    });
-    onUnmounted(() => {
-      generation++;
-      window.removeEventListener("hashchange", checkStudio);
-    });
-    return {combined, sources, openStudio, enabled: import.meta.env.VITE_WORKBENCH==="1", shown, current, busy, draft, rename, archived, message, refresh, switchTab, open, create, update};
+    onMounted(refresh);
+    return {enabled: import.meta.env.VITE_WORKBENCH==="1", shown, current, busy, draft, rename, archived, message, refresh, switchTab, open, create, update};
   },
   template: `
     <main>
       <header><b>ArchFlow</b><span>住宅设计</span><small>本机项目库</small></header>
-      <aside class="studio" v-if="combined">
-        <div><strong>图生图校样</strong>　<small>独立库 · 离线模拟</small>
-          <p v-if="sources">已选 {{sources}} 个视图。校样不会读取或写入下方项目。</p>
-          <p v-else>请用本次启动时打印的完整链接进入校样。</p>
-        </div>
-        <button class="primary" v-if="sources" @click="openStudio">打开校样 ↗</button>
-      </aside>
       <div class="intro"><h1>项目</h1><button @click="refresh" :disabled="busy">刷新列表</button></div>
       <form @submit.prevent="create">
         <input aria-label="新项目名称" v-model="draft" maxlength="200" placeholder="输入住宅项目名称" required>

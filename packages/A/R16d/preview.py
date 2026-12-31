@@ -31,11 +31,9 @@ def render(archive, pid, aid, kind):
                 out.info.clear()
                 data = BytesIO()
                 out.save(data, "PNG")
-                encoded = data.getvalue()
+                return row, data.getvalue()
     except (OSError, ValueError, SyntaxError) as exc:
         raise ProjectError("PREVIEW_FAILED") from exc
-    archive.confirm_read(pid, aid, row)
-    return row, encoded
 
 
 def install(app, archive):

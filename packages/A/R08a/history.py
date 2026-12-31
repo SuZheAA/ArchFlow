@@ -1,5 +1,4 @@
 """同项目的设计决策树。父版是设计依据，不能替代运行时的真实模型输入。"""
-from datetime import datetime
 import json
 from pathlib import Path
 import re
@@ -7,7 +6,7 @@ from unicodedata import category, normalize
 
 from packages.A.R02b.compiler import digest
 from packages.A.R04c.workflow import MIGRATIONS as WORKFLOW
-from packages.A.R16b.projects import ProjectError, timestamp
+from packages.A.R16b.projects import ProjectError
 from packages.A.R16c.archive import check_rights, read_scope
 from packages.A.R16e.jobs import Jobs
 
@@ -21,40 +20,6 @@ def _text(value):
     if not 1 <= len(text) <= 1000 or any(category(c) in {"Cc", "Cs", "Cf"} for c in text):
         raise ProjectError("PARAMETER_INVALID")
     return text
-
-
-def _time_columns(db):
-    """只有明确的 0006 旧库使用无时间的兼容路径，不自动迁移。"""
-    columns = {row[1] for row in db.exec_driver_sql("PRAGMA table_info(iterations)")}
-    stamps = {"recorded_at", "recorded_sha256"}
-    if stamps <= columns:
-        return True
-    if not stamps.intersection(columns) and db.exec_driver_sql(
-            "SELECT version_num FROM alembic_version").scalars().all() == ["0006"]:
-        return False
-    raise ProjectError("STATE_INCONSISTENT")
-
-
-def _recorded(pid, version, value, checksum):
-    # 旧记录不回填，不从运行时间推测用户作出取舍的时间。
-    if value is None and checksum is None:
-        return None
-    if not isinstance(value, str) or not re.fullmatch(
-            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z", value):
-        raise ProjectError("DIGEST_MISMATCH")
-    try:
-        datetime.fromisoformat(value)
-    except ValueError as exc:
-        raise ProjectError("DIGEST_MISMATCH") from exc
-    if digest(dict(project_id=pid, version_id=version, recorded_at=value)) != checksum:
-        raise ProjectError("DIGEST_MISMATCH")
-    return value
-
-
-def _select(has_time):
-    if has_time:
-        return "SELECT version_id,record,recorded_at,recorded_sha256 FROM iterations"
-    return "SELECT version_id,record,NULL,NULL FROM iterations"
 
 
 class History:
@@ -111,20 +76,17 @@ class History:
 
     def _trace(self, db, pid, version):
         result, seen, rights = [], set(), []
-        select = _select(_time_columns(db))
         while True:
             if not isinstance(version, str) or not re.fullmatch("[0-9a-f]{64}", version):
                 raise ProjectError("REF_MISSING")
             if version in seen:
                 raise ProjectError("STATE_INCONSISTENT")
             seen.add(version)
-            row = db.exec_driver_sql(
-                select + " WHERE project_id=? AND version_id=?", (pid, version)
-            ).first()
-            if row is None:
+            raw = db.exec_driver_sql(
+                "SELECT record FROM iterations WHERE project_id=? AND version_id=?", (pid, version)
+            ).scalar()
+            if raw is None:
                 raise ProjectError("REF_MISSING")
-            _, raw, when, checksum = row
-            recorded = _recorded(pid, version, when, checksum)
             try:
                 data = json.loads(raw)
                 if digest(data) != version or data["project_id"] != pid:
@@ -132,7 +94,7 @@ class History:
                 node = data["candidate"]
                 if self._candidate(pid, node["configuration"], node["run_id"], rights) != node:
                     raise ProjectError("SOURCE_MISMATCH")
-                result.append(dict(data, version_id=version, recorded_at=recorded))
+                result.append(dict(data, version_id=version))
                 version = data["parent"]
             except (KeyError, TypeError, ValueError) as exc:
                 raise ProjectError("DIGEST_MISMATCH") from exc
@@ -166,23 +128,13 @@ class History:
             data["candidate"] = self._candidate(pid, key, rid)
             version = digest(data)
             # 同一决策重复提交返回原号。旧记录损坏时不能用再次提交覆盖。
-            has_time = _time_columns(db)
-            query = _select(has_time) + " WHERE project_id=? AND version_id=?"
-            row = db.exec_driver_sql(query, (pid, version)).first()
-            if row is None:
-                # Jobs.transaction 已取得写锁。只在首次插入时取时间，重交不触碰原记录。
-                values = (pid, version, json.dumps(data, ensure_ascii=False))
-                if has_time:
-                    when = timestamp()
-                    checksum = digest(dict(project_id=pid, version_id=version, recorded_at=when))
-                    db.exec_driver_sql(
-                        "INSERT INTO iterations(project_id,version_id,record,recorded_at,recorded_sha256) "
-                        "VALUES(?,?,?,?,?)", (*values, when, checksum))
-                else:
-                    db.exec_driver_sql("INSERT INTO iterations(project_id,version_id,record) VALUES(?,?,?)", values)
-                row = db.exec_driver_sql(query, (pid, version)).one()
-            _, stored, when, checksum = row
-            _recorded(pid, version, when, checksum)
+            db.exec_driver_sql(
+                "INSERT INTO iterations(project_id,version_id,record) VALUES(?,?,?) "
+                "ON CONFLICT(project_id,version_id) DO NOTHING",
+                (pid, version, json.dumps(data, ensure_ascii=False)))
+            stored = db.exec_driver_sql(
+                "SELECT record FROM iterations WHERE project_id=? AND version_id=?", (pid, version)
+            ).scalar_one()
             try:
                 saved = json.loads(stored)
                 if saved != data or digest(saved) != version:
@@ -192,13 +144,12 @@ class History:
         return version
 
     def tree(self, pid):
-        """仅返回版本、父版、取舍和首次保存时间。看图或读参数需 trace 再次核对全链授权。"""
+        """仅返回版本、父版和取舍。看图或读参数需 trace 再次核对全链授权。"""
         read_scope(self.ws, pid, "tasks")
         rows, known = [], set()
         with self.ws.store.engine.connect() as db:
-            for vid, raw, when, checksum in db.exec_driver_sql(
-                    _select(_time_columns(db)) + " WHERE project_id=? ORDER BY rowid", (pid,)):
-                recorded = _recorded(pid, vid, when, checksum)
+            for vid, raw in db.exec_driver_sql(
+                    "SELECT version_id,record FROM iterations WHERE project_id=? ORDER BY rowid", (pid,)):
                 try:
                     data = json.loads(raw)
                     if digest(data) != vid or data["project_id"] != pid:
@@ -206,8 +157,7 @@ class History:
                     if data["parent"] is not None and data["parent"] not in known:
                         raise ProjectError("REF_MISSING")
                     known.add(vid)
-                    rows.append(dict(version_id=vid, parent=data["parent"], decision=data["decision"],
-                                     recorded_at=recorded))
+                    rows.append(dict(version_id=vid, parent=data["parent"], decision=data["decision"]))
                 except (KeyError, TypeError, ValueError) as exc:
                     raise ProjectError("DIGEST_MISMATCH") from exc
         return rows

@@ -5,11 +5,9 @@ import hashlib
 import io
 import json
 import os
-import stat
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from packages.A.GPU import weights
@@ -146,67 +144,6 @@ class Files(Case):
             receipt = pw.build_receipt(self.folder, ENV)
         self.assertEqual({f["status"] for f in receipt["files"]}, {"unreadable"})
         self.assertNotIn("secret", json.dumps(receipt))
-
-
-class Root(Case):
-    """权重目录本身或上级被换成链接、目录联接时，不读取任何文件就拒绝。"""
-
-    def refused(self, folder, text):
-        out = self.top / "out" / "root.json"
-        with mock.patch.object(pw, "measure", side_effect=AssertionError("不应读取")):
-            with self.assertRaisesRegex(ValueError, text):
-                pw.build_receipt(folder, ENV)
-            code, _, shown = self.run_cli("collect", "--folder", folder, "--pe", self.pe, "--out", out)
-        self.assertEqual(code, 2)
-        self.assertRegex(shown, text)
-        self.assertNotIn(str(self.top), shown)
-        self.assertFalse(out.exists())
-
-    def replace_with(self, make):
-        """分别替换权重目录、上级目录，以及用 .. 绕过链接的写法。"""
-        real = self.top / "real"
-        real.mkdir()
-        self.folder.rename(real / "models")
-        make(self.top / "root", real / "models")
-        make(self.top / "parent", real)
-        self.refused(self.top / "root", "权重目录是链接")
-        self.refused(self.top / "parent" / "models", "权重目录的上级是链接")
-        self.refused(self.top / "root" / ".." / "models", "权重目录的上级是链接")
-        self.folder = real / "models"
-        self.assertEqual(self.bad(), ({}, 0))
-
-    def test_symlink(self):
-        self.replace_with(self.link)
-
-    @unittest.skipUnless(os.name == "nt", "目录联接只在 Windows 上有")
-    def test_real_junction(self):
-        import _winapi  # 创建目录联接不需要管理员权限
-        self.replace_with(lambda path, to: _winapi.CreateJunction(str(to), str(path)))
-
-    def test_reparse_attribute(self):
-        """在任何系统上模拟 3.11 看到的目录联接：lstat 报普通目录，只有属性带重解析点标记。"""
-        original = os.lstat
-        for place, text in ((self.folder, "权重目录是链接"), (self.top, "权重目录的上级是链接")):
-            def lstat(path, *args, place=place, **kwargs):
-                info = original(path, *args, **kwargs)
-                if Path(path) != place:
-                    return info
-                return SimpleNamespace(st_mode=info.st_mode, st_file_attributes=stat.FILE_ATTRIBUTE_DIRECTORY
-                                       | stat.FILE_ATTRIBUTE_REPARSE_POINT)
-
-            with self.subTest(text), mock.patch.object(pw, "os", SimpleNamespace(lstat=lstat, walk=os.walk)):
-                self.refused(self.folder, text)
-
-    def test_relative_path_under_a_link(self):
-        self.link(self.top / "root", self.folder)
-        before = os.getcwd()
-        self.addCleanup(os.chdir, before)
-        os.chdir(self.top)
-        self.refused(Path("root"), "权重目录是链接")
-        self.assertEqual(pw.build_receipt(Path("models"), ENV)["conclusion"], "pass")
-
-    def test_file_is_not_a_folder(self):
-        self.refused(self.pe, "须为真实目录")
 
 
 class Receipts(Case):

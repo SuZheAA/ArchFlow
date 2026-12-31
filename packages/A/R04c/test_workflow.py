@@ -114,21 +114,6 @@ def test_revocation(tmp_path, at, monkeypatch):
             flow.archive.read(pid, output["asset_id"])
 
 
-def test_read_only_execution_stops_before_inference(tmp_path, monkeypatch):
-    flow, pid = project(tmp_path)
-    _, _, key = ready(flow, pid, "RH-P")
-    record, _ = flow.submit(pid, key, "once")
-    rid = record["run"]["run_id"]
-    reader = w.Workflow(Projects(tmp_path, read_only=True).for_owner("local"))
-    before = reader._bound(pid, key).read(pid, rid)
-    with monkeypatch.context() as patch:
-        patch.setattr(w, "simulate", lambda *_: pytest.fail("只读流程不得进入推理"))
-        with pytest.raises(ProjectError, match="READ_ONLY"):
-            reader.execute(pid, key, rid, 1)
-    assert reader._bound(pid, key).read(pid, rid) == before
-    assert flow.execute(pid, key, rid, 1)["run"]["effective_attempt_no"] == 1
-
-
 def test_retry_and_stale_receipt(tmp_path, monkeypatch):
     flow, pid = project(tmp_path)
     view, brief, key = ready(flow, pid, "RH-O")

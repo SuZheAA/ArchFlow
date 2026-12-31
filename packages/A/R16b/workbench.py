@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
-from packages.A.R02b.compiler import InvalidBrief, digest
+from packages.A.R02b.compiler import InvalidBrief
 from packages.A.R16b import routes
 from packages.A.R16b.projects import ProjectError, Projects
 from packages.A.R16c import archive
@@ -73,8 +73,8 @@ def create(root):
     files = archive.Archive(ws)
     archive.install(app, files)
     preview.install(app, files)
+    ledger = jobs.Jobs(ws)
     caps = [adapters.profile(c) for c in (adapters.LINE, adapters.BLOCK)]
-    ledger = jobs.Jobs(ws, simulated=caps)
     book = templates.Templates(ws, caps)
     presets = Configurations(files, book)
     serial = Lock()
@@ -209,29 +209,9 @@ def create(root):
                     raise ProjectError("STATE_INCONSISTENT")
                 return item
 
-            def _writable(self, item):
-                q = item["run"]["request"]
-                cid = q["capability_id"]
-                if any(c["capability_id"] == cid for c in caps):
-                    return super()._writable(item)
-                # 原任务换号后仅允许记中断。按原模板快照验证仅有编号不同。
-                ref = q["brief"]
-                if q["task"] != "text_to_image" or not ref:
-                    raise ProjectError("FIELD_UNSUPPORTED")
-                snap = book.load(pid, ref["design_brief_id"], ref["version"], cid)
-                if snap["prompt"] != q["prompt"]:
-                    raise ProjectError("VERSION_STALE")
-                for current in caps:
-                    prior = dict(current, capability_id=cid)
-                    if snap["versions"]["capability"] == [cid, digest(prior)]:
-                        jobs.Jobs(ws, simulated=[prior])._writable(item)
-                        error["retryable"] = False
-                        return
-                raise ProjectError("FIELD_UNSUPPORTED")
-
         with serial:
-            error = jobs.failure("INTERRUPTED", "已确认本机模拟中断")
-            return Pending(ws, simulated=caps).receive(pid, rid, body.expected, token_hex(12), error=error)
+            return Pending(ws).receive(pid, rid, body.expected, token_hex(12),
+                                       error=jobs.failure("INTERRUPTED", "已确认本机模拟中断"))
 
     app.include_router(api)
     return app

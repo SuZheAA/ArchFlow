@@ -1,6 +1,6 @@
 import pytest
 import sqlalchemy as sa
-import httpx
+from fastapi.testclient import TestClient
 
 from packages.A.R16b import projects, routes
 
@@ -17,17 +17,15 @@ def test_clock(tmp_path, monkeypatch):
         owner.update(row["project_id"], name="迟到", expected=row["updated_at"])
 
 
-@pytest.mark.anyio
-async def test_host(tmp_path):
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=routes.local_app(tmp_path, "local")),
-                                 base_url="http://127.0.0.1", follow_redirects=True) as client:
-        assert (await client.post("/api/projects", headers={"host": "remote.invalid"},
-                                  json={"name": "阻止写入"})).status_code == 400
-        assert (await client.get("/api/projects")).json() == []
-        row = (await client.post("/api/projects", json={"name": "一"})).json()
-        folder = tmp_path / row["project_id"]
-        folder.rename(tmp_path / "detached")
-        assert (await client.get("/api/projects/" + row["project_id"])).json() == {"detail": "INVALID_DIRECTORY"}
+def test_host(tmp_path):
+    client = TestClient(routes.local_app(tmp_path, "local"), base_url="http://127.0.0.1")
+    assert client.post("/api/projects", headers={"host": "remote.invalid"},
+                       json={"name": "阻止写入"}).status_code == 400
+    assert client.get("/api/projects").json() == []
+    row = client.post("/api/projects", json={"name": "一"}).json()
+    folder = tmp_path / row["project_id"]
+    folder.rename(tmp_path / "detached")
+    assert client.get("/api/projects/" + row["project_id"]).json() == {"detail": "INVALID_DIRECTORY"}
 
 
 def test_rollback_during_ddl(tmp_path):
