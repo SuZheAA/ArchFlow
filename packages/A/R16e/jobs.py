@@ -34,6 +34,100 @@ def start(run):
     validate(run, "run")
 
 
+def _unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("重复键")
+    return result
+
+
+def _record(row):
+    """回执和重试只能更新查询命中的行，不能用错位的正文重定向写入。"""
+    pid, rid, key, raw = row
+    try:
+        if type(raw) is not str:
+            raise ValueError
+        item = json.loads(raw, object_pairs_hook=_unique_keys)
+        run = item["run"]
+        if (run["project_id"], run["run_id"], run["idempotency_key"]) != (pid, rid, key):
+            raise ProjectError("STATE_INCONSISTENT")
+        attempts = run["attempts"]
+        if not isinstance(attempts, list) or not attempts:
+            raise ProjectError("STATE_INCONSISTENT")
+        seen = set()
+        for number, att in enumerate(attempts, 1):
+            aid = att["attempt_id"]
+            if (type(att["attempt_no"]) is not int or att["attempt_no"] != number
+                    or not isinstance(aid, str) or not aid.strip() or aid in seen):
+                raise ProjectError("STATE_INCONSISTENT")
+            seen.add(aid)
+        if digest(run["request"]) != run["request_sha256"]:
+            raise ProjectError("DIGEST_MISMATCH")
+    except (KeyError, ValueError, TypeError, RecursionError, OverflowError) as exc:
+        raise ProjectError("STATE_INCONSISTENT") from exc
+    return item
+
+
+def _check_receipts(run):
+    owners = {}
+    for number, attempt in enumerate(run["attempts"], 1):
+        receipt = attempt["receipt_id"]
+        late = attempt["late_receipt_ids"]
+        state = attempt["status"]
+        if (number < len(run["attempts"]) and state != "failed"
+                or state not in ("running", "succeeded", "failed")
+                or (state == "running") != (receipt is None)
+                or (state == "running" and late)):
+            return "ATTEMPT_STATE"
+        if len(set(late)) != len(late):
+            return "DUPLICATE_RECEIPT"
+        # 同一回执允许作为本次尝试的迟到事件出现一次，不能跨尝试认领。
+        for value in late + ([] if receipt is None else [receipt]):
+            if not value.strip() or owners.setdefault(value, number) != number:
+                return "DUPLICATE_RECEIPT"
+    if run["status"] != run["attempts"][-1]["status"]:
+        return "ATTEMPT_STATE"
+    return None
+
+
+def _check_output_links(item):
+    run, result, output = item["run"], item["result"], item["output"]
+    n = run["effective_attempt_no"]
+    if run["status"] != "succeeded":
+        if n is not None or result is not None or output is not None:
+            return "RESULT_MISMATCH"
+        return None
+    validate(result, "result")
+    validate(output, "asset")
+    # 模式与字典相等比较都可接受等值小数。先复核任务中保存的输出副本。
+    size = output["pixel_size"]
+    if (any(type(value) is not int for value in (output["byte_length"], size["width"], size["height"]))
+            or (output["exif_orientation"] is not None and type(output["exif_orientation"]) is not int)):
+        return "RESULT_MISMATCH"
+    if (type(n) is not int or n != len(run["attempts"])
+            or type(result["attempt_no"]) is not int or result["attempt_no"] != n
+            or result["status"] != "valid" or result["simulated"] is not True
+            or result["run_id"] != run["run_id"] or result["project_id"] != run["project_id"]
+            or output["project_id"] != run["project_id"] or output["role"] != "output"
+            or result["asset_id"] != output["asset_id"]
+            or type(output["origin"].get("attempt_no")) is not int
+            or output["origin"] != dict(type="run_output", run_id=run["run_id"], attempt_no=n)):
+        return "RESULT_MISMATCH"
+    return None
+
+
+def _claim(db, run):
+    # BEGIN IMMEDIATE 内检查新尝试，跨项目仅查询是否已占用，不返回其他记录。
+    start(run)
+    aid = run["attempts"][-1]["attempt_id"]
+    if db.exec_driver_sql(
+            "SELECT 1 FROM runs AS r, "
+            "json_each(CASE WHEN json_valid(r.record) THEN r.record END, '$.run.attempts') AS a "
+            "WHERE CASE WHEN a.type='object' THEN json_extract(a.value,'$.attempt_id') END=? "
+            "LIMIT 1", (aid,)).first():
+        raise ProjectError("STATE_INCONSISTENT")
+
+
 class Jobs:
     def __init__(self, workspace, *, simulated=()):
         self.ws = workspace
@@ -54,10 +148,24 @@ class Jobs:
             raise ProjectError("FIELD_UNSUPPORTED")
 
     def _writable(self, item):
+        self._check_state(item, writing=True)
+
+    def _check_state(self, item, *, writing):
         run = item["run"]
-        if item.get("mode") != "simulated" or digest(run["request"]) != run["request_sha256"]:
+        if item.get("mode") != "simulated":
             raise ProjectError("STATE_INCONSISTENT")
-        self._check(run["request"])
+        # 列表已由 _record 核过摘要，历史任务不依赖当前执行器。
+        if writing:
+            if digest(run["request"]) != run["request_sha256"]:
+                raise ProjectError("STATE_INCONSISTENT")
+            self._check(run["request"])
+        try:
+            validate(run, "run")
+            if not (_check_receipts(run) or _check_output_links(item)):
+                return
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError, RecursionError):
+            pass
+        raise ProjectError("STATE_INCONSISTENT")
 
     @contextmanager
     def transaction(self, pid):
@@ -76,17 +184,23 @@ class Jobs:
     def list(self, pid):
         read_scope(self.ws, pid, "tasks")
         with self.ws.store.engine.connect() as db:
-            return [json.loads(row) for row in db.exec_driver_sql(
-                "SELECT record FROM runs WHERE project_id=? ORDER BY rowid DESC", (pid,)).scalars()]
+            items = [_record(row) for row in db.exec_driver_sql(
+                "SELECT project_id,run_id,idem,record FROM runs WHERE project_id=? "
+                "ORDER BY rowid DESC", (pid,))]
+        # 归档也依赖这份列表。不能用与最后一次尝试矛盾的状态放行归档。
+        for item in items:
+            self._check_state(item, writing=False)
+        return items
 
     def submit(self, pid, key, request):
         request = deepcopy(request)
         fingerprint = digest(request)
         with self.transaction(pid) as db:
-            raw = db.exec_driver_sql("SELECT record FROM runs WHERE project_id=? AND idem=?",
-                                     (pid, key)).scalar()
-            if raw:
-                existing = json.loads(raw)
+            row = db.exec_driver_sql(
+                "SELECT project_id,run_id,idem,record FROM runs WHERE project_id=? AND idem=?",
+                (pid, key)).first()
+            if row is not None:
+                existing = _record(row)
                 if existing["run"]["request_sha256"] != fingerprint:
                     raise ProjectError("IDEMPOTENCY_CONFLICT")
                 self._writable(existing)
@@ -96,21 +210,19 @@ class Jobs:
                        project_id=pid, idempotency_key=key, request=request,
                        request_sha256=fingerprint, budget=None, attempts=[],
                        effective_attempt_no=None, created_at=timestamp())
-            start(run)
+            _claim(db, run)
             record = dict(run=run, result=None, output=None, mode="simulated")
             db.exec_driver_sql("INSERT INTO runs(project_id,run_id,idem,record) VALUES(?,?,?,?)",
                                (pid, run["run_id"], key, json.dumps(record)))
             return record, True
 
     def _get(self, db, pid, rid):
-        raw = db.exec_driver_sql("SELECT record FROM runs WHERE project_id=? AND run_id=?",
-                                 (pid, rid)).scalar()
-        if not raw:
+        row = db.exec_driver_sql(
+            "SELECT project_id,run_id,idem,record FROM runs WHERE project_id=? AND run_id=?",
+            (pid, rid)).first()
+        if row is None:
             raise ProjectError("REF_MISSING")
-        item = json.loads(raw)
-        if digest(item["run"]["request"]) != item["run"]["request_sha256"]:
-            raise ProjectError("DIGEST_MISMATCH")
-        return item
+        return _record(row)
 
     def read(self, pid, rid):
         read_scope(self.ws, pid, "tasks")
@@ -129,10 +241,12 @@ class Jobs:
             item = self._get(db, pid, rid)
             self._writable(item)
             run = item["run"]
+            if type(expected) is not int:
+                raise ProjectError("PARAMETER_INVALID")
             if (run["status"] != "failed" or len(run["attempts"]) != expected
                     or not run["attempts"][-1]["error"]["retryable"]):
                 raise ProjectError("STATE_INCONSISTENT")
-            start(run)
+            _claim(db, run)
             return self._save(db, item)
 
     def receive(self, pid, rid, number, receipt, *, error=None, png=None, settings=()):
@@ -141,6 +255,8 @@ class Jobs:
             self._writable(item)
             run = item["run"]
             attempts = run["attempts"]
+            if type(number) is not int or not isinstance(receipt, str) or not receipt.strip():
+                raise ProjectError("PARAMETER_INVALID")
             if not 1 <= number <= len(attempts):
                 raise ProjectError("REF_MISSING")
             att = attempts[number - 1]
@@ -151,8 +267,6 @@ class Jobs:
                 if receipt not in att["late_receipt_ids"]:
                     att["late_receipt_ids"].append(receipt)
                 return self._save(db, item)
-            if not receipt or not receipt.strip():
-                raise ProjectError("PARAMETER_INVALID")
             if (error is None) == (png is None):
                 raise ProjectError("STATE_INCONSISTENT")
             state = "failed" if error is not None else "succeeded"
