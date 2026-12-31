@@ -10,6 +10,7 @@ ArchFlow 是一项面向住宅设计与建筑教学的软件工程毕业设计�
 
 *庭院住宅 · AI 生成的概念图*
 
+
 > **Phase 2 前置规划 · 2026 年 12 月 23 日**
 >
 > [第一阶段调研文档](docs/management/Phase-01-Report.md)已合并，学校原件待核，整体验收仍为部分通过。下文展示设计方案，尚无可运行应用或项目实验结果。
@@ -37,7 +38,7 @@ ArchFlow 是一项面向住宅设计与建筑教学的软件工程毕业设计�
 
 ## 系统架构
 
-[现状审计](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/architecture/Implementation-Audit.md)列出提交、仓库内容与缺失证据。当前没有产品源码、数据库迁移、API 契约文件或运行时依赖清单。
+[历史审计 revision](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/architecture/Implementation-Audit.md)列出提交、仓库内容与缺失证据。该快照中没有产品源码、数据库迁移、API 契约文件或运行时依赖清单。
 
 目标架构以本机模块化单体为起点，另设一个执行进程处理推理和文件交换。一个移墙动作牵涉开口、房间与撤销历史，可集中核验后提交。工作台只提交带项目和版本的操作，助手不能直接改图。
 
@@ -103,13 +104,13 @@ ArchFlow 是一项面向住宅设计与建筑教学的软件工程毕业设计�
 先看[需求与证据映射](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/requirements/Architecture-Traceability.md)。也可用 Git 获取已合并的基线，评审中的内容请查看相应分支。
 
 ```sh
-git clone https://github.com/SuZheAA/ArchFlow.git
+git clone -o gitlab https://github.com/SuZheAA/ArchFlow.git
 cd ArchFlow
 git status --short --branch
 git ls-files
 ```
 
-**配置与质量检查。** 阅读无需密钥、环境变量或模型下载。尚无应用启动脚本、自动化测试入口或 CI 工作流。文档修改可用 `git diff --check` 检查格式，并核对相对链接和 Mermaid 渲染。产品集成另行验收。
+**配置与质量检查。** 阅读无需密钥、环境变量或模型下载。获准的 CPU 验证见[契约检查](contracts/v1/README.md)与 [Windows 离线预检](engineering/ci/README.md)。GitLab CI 待另行授权与验证。文档修改可用 `git diff --check` 检查格式，并核对相对链接和 Mermaid 渲染。产品集成另行验收。
 
 ## 文档导航
 
@@ -128,4 +129,4 @@ git ls-files
 
 ## 许可
 
-仓库公开可见，尚未授予开源许可。请依照[协作规则](AGENTS.md)，用[证据复核模板](.github/ISSUE_TEMPLATE/evidence.md)报告差异。学校原件、私人图纸、个人信息和凭据留在仓库外。
+仓库为私有，尚未授予开源许可。请依照[协作规则](AGENTS.md)，按[证据复核模板](.gitlab/issue_templates/Evidence.md)在 GitLab Issue 报告差异。学校原件、私人图纸、个人信息和凭据留在仓库外。

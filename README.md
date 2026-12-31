@@ -10,6 +10,7 @@ ArchFlow is a proposed web workspace for AI-assisted residential design. Designe
 
 *Courtyard house · AI-generated concept study*
 
+
 > **Phase 2 planning · December 23, 2026**
 >
 > The [Phase 1 report](docs/management/Phase-01-Report.md) for this software engineering capstone has been merged. Acceptance remains partial pending university verification. The application and experiments are still in planning.
@@ -39,7 +40,7 @@ For 3D review, the plan is to check objects, units, axes and materials in **Blen
 
 ## System architecture
 
-**Current state.** The [repository audit](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/architecture/Implementation-Audit.md) found specifications, surveys and planning materials. No application code, API schema, database migrations or runtime dependencies are present. None of the candidate algorithms has implementation or test evidence.
+**Design baseline.** The [repository audit](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/architecture/Implementation-Audit.md) found specifications, surveys and planning materials. No application code, API schema, database migrations or runtime dependencies were present in that snapshot. None of the candidate algorithms had implementation or test evidence.
 
 **Proposed system.** A browser workspace would send project-scoped commands to a modular monolith. One worker would handle long-running inference and file exchange. The application would check ownership, version and approval before publishing a change. This keeps edits to a wall, its openings and adjacent rooms in one transaction.
 
@@ -111,17 +112,17 @@ The owner has authorized development of approved packages once the start criteri
 Open the [requirements and evidence map](https://github.com/SuZheAA/ArchFlow/blob/docs/design/docs/requirements/Architecture-Traceability.md) to see which work is required, proposed or deferred. To inspect the merged baseline locally, use Git and a Markdown viewer. Draft documents are available on their respective review branches.
 
 ```sh
-git clone https://github.com/SuZheAA/ArchFlow.git
+git clone -o gitlab https://github.com/SuZheAA/ArchFlow.git
 cd ArchFlow
 git status --short --branch
 git ls-files
 ```
 
-**Configuration and testing.** Reading the documents requires no API keys, environment variables or model downloads. There is no application setup, test runner or CI pipeline yet. For a documentation change, run `git diff --check`, follow the relative links and render the Mermaid blocks. These checks do not validate a product integration.
+**Configuration and testing.** Reading the documents requires no API keys, environment variables or model downloads. For authorized CPU verification see the [contract checks](contracts/v1/README.md) and [offline Windows preflight](engineering/ci/README.md). GitLab CI is pending separate approval and validation. For a documentation change, run `git diff --check`, follow the relative links and render the Mermaid blocks. These checks do not validate a product integration.
 
 ## Repository guide
 
-Start with the [Phase 1 report](docs/management/Phase-01-Report.md) for the project rationale. Most supporting documents are in Simplified Chinese. You can read the Markdown and CSV files directly on GitHub without installing any software.
+Start with the [Phase 1 report](docs/management/Phase-01-Report.md) for the project rationale. Most supporting documents are in Simplified Chinese. You can read the Markdown and CSV files directly on GitLab without installing any software.
 
 | Collection | What is inside |
 | --- | --- |
@@ -140,32 +141,4 @@ ArchFlow targets residential design exploration and teaching. Structural safety 
 
 ## License
 
-The repository is public. No open-source license has been granted. Follow the [collaboration rules](AGENTS.md) and use the [evidence review template](.github/ISSUE_TEMPLATE/evidence.md) to report discrepancies. Keep original university records, private drawings, credentials and personal data out of the repository.
-
-## Project branches
-
-The main branch contains the integrated design workspace. See [docs/design](https://github.com/SuZheAA/ArchFlow/tree/docs/design) for the architecture and research plans. The development branches below are separate work in progress.
-
-- [dev/gitlab-collaboration-hardening](https://github.com/SuZheAA/ArchFlow/tree/dev/gitlab-collaboration-hardening)
-- [dev/gpu-clip-limit](https://github.com/SuZheAA/ArchFlow/tree/dev/gpu-clip-limit)
-- [dev/r01b-batch-reconcile](https://github.com/SuZheAA/ArchFlow/tree/dev/r01b-batch-reconcile)
-- [dev/r02b-tokenizer-stop](https://github.com/SuZheAA/ArchFlow/tree/dev/r02b-tokenizer-stop)
-- [dev/r03c-resume](https://github.com/SuZheAA/ArchFlow/tree/dev/r03c-resume)
-- [dev/r04c-recheck-source-chain](https://github.com/SuZheAA/ArchFlow/tree/dev/r04c-recheck-source-chain)
-- [dev/r07a-material-proof](https://github.com/SuZheAA/ArchFlow/tree/dev/r07a-material-proof)
-- [dev/r07b-style-review](https://github.com/SuZheAA/ArchFlow/tree/dev/r07b-style-review)
-- [dev/r07c-light-pair](https://github.com/SuZheAA/ArchFlow/tree/dev/r07c-light-pair)
-- [dev/r08a-locate-decision](https://github.com/SuZheAA/ArchFlow/tree/dev/r08a-locate-decision)
-- [dev/r16b-preview-ready](https://github.com/SuZheAA/ArchFlow/tree/dev/r16b-preview-ready)
-- [dev/r16c-canonical-record](https://github.com/SuZheAA/ArchFlow/tree/dev/r16c-canonical-record)
-- [dev/r16e-audit-identity](https://github.com/SuZheAA/ArchFlow/tree/dev/r16e-audit-identity)
-- [dev/r16f-worker-queue](https://github.com/SuZheAA/ArchFlow/tree/dev/r16f-worker-queue)
-- [dev/r17a-publish](https://github.com/SuZheAA/ArchFlow/tree/dev/r17a-publish)
-- [dev/r17b-retry-reconcile](https://github.com/SuZheAA/ArchFlow/tree/dev/r17b-retry-reconcile)
-- [dev/r17b-save-receipt](https://github.com/SuZheAA/ArchFlow/tree/dev/r17b-save-receipt)
-- [dev/r17c-cancel-reopen](https://github.com/SuZheAA/ArchFlow/tree/dev/r17c-cancel-reopen)
-- [dev/r17c-parent-expiry](https://github.com/SuZheAA/ArchFlow/tree/dev/r17c-parent-expiry)
-- [docs/design](https://github.com/SuZheAA/ArchFlow/tree/docs/design)
-- [dev/shaded-capture](https://github.com/SuZheAA/ArchFlow/tree/dev/shaded-capture)
-- [dev/shaded-export](https://github.com/SuZheAA/ArchFlow/tree/dev/shaded-export)
-- [dev/pm-isolation](https://github.com/SuZheAA/ArchFlow/tree/dev/pm-isolation)
+This repository is private. No open-source license has been granted. Follow the [collaboration rules](AGENTS.md) and open a GitLab issue using the [evidence checklist](.gitlab/issue_templates/Evidence.md) to report discrepancies. Keep original university records, private drawings, credentials and personal data out of the repository.
